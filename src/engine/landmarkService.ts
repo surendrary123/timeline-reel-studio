@@ -24,10 +24,10 @@ const ALLOWED_LICENSE_RE =
 const FORBIDDEN_LICENSE_RE = /(non[-\s]?commercial|no[-\s]?deriv|\bnc\b|\bnd\b|fair\s*use|all\s*rights\s*reserved)/i;
 
 const LANDMARK_BOOST_RE =
-  /(tower|cathedral|basilica|palace|castle|bridge|museum|monument|memorial|gate|plaza|square|temple|shrine|citadel|fort|statue|opera|abbey|amphitheat|colosseum|duomo|sagrada|eiffel|pyramids|acropolis|alhambra|dome|observatory|lighthouse|arch|landmark|gardens?|park|harbou?r|bay|falls)/i;
+  /(tower|cathedral|basilica|palace|castle|bridge|museum|monument|memorial|gate|plaza|square|temple|mandir|masjid|mosque|gurudwara|stupa|ghat|haveli|qila|charminar|minar|baori|stepwell|ashram|dargah|vihara|chaitya|caves|gopuram|taj|mahal|shrine|citadel|fort|statue|opera|abbey|amphitheat|colosseum|duomo|sagrada|eiffel|pyramids|acropolis|alhambra|dome|observatory|lighthouse|arch|landmark|gardens?|park|sanctuary|harbou?r|bay|falls|beach|lake|peak|pass)/i;
 
 const NOISE_PENALTY_RE =
-  /(station|metro|subway|bus\s+stop|school|col·?legi|elementary|high\s+school|clinic|hospital|company|ltd\.?|inc\.?|parking|supermarket|apartment|road|street|avenue|motorway|highway|district\s+of)/i;
+  /(station|metro|subway|bus\s+stop|bus\s+depot|school|col·?legi|elementary|high\s+school|college|university|medical|clinic|hospital|company|ltd\.?|inc\.?|parking|supermarket|apartment|road|street|avenue|motorway|highway|district\s+of|constituency|lok\s+sabha|vidhan\s+sabha|assembly|division|municipality|municipal|ward|tehsil|taluk|colony|suburb|neighbourhood|neighborhood|administrative|secretariat|high\s+court|stadium|bhavan|x\s+roads)/i;
 
 function stripHtml(raw: string | undefined): string {
   if (!raw) return '';
@@ -320,7 +320,7 @@ export class LandmarkService {
     const url =
       `https://en.wikipedia.org/w/api.php?action=query` +
       `&generator=geosearch&ggscoord=${lat}|${lng}` +
-      `&ggsradius=${radiusMeters}&ggslimit=16` +
+      `&ggsradius=${radiusMeters}&ggslimit=30` +
       `&prop=pageimages|description|info` +
       `&piprop=thumbnail|name&pithumbsize=320&format=json&origin=*`;
     const res = await fetch(url, { referrerPolicy: 'no-referrer' });

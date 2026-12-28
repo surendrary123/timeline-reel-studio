@@ -368,7 +368,7 @@ function extractRawLocations(
     const dt = curr.time - prev.time;
     const dist = haversineKm(prev.lat, prev.lng, curr.lat, curr.lng);
     const yearChanged =
-      new Date(prev.time).getUTCFullYear() !== new Date(curr.time).getUTCFullYear();
+      new Date(prev.time).getFullYear() !== new Date(curr.time).getFullYear();
 
     if (dt > GAP_MS || yearChanged) {
       flushBucket();
@@ -411,7 +411,7 @@ function groupIntoTrips(rawSegments: RawSegment[]): Trip[] {
   }> = [];
 
   for (const seg of valid) {
-    const segYear = new Date(seg.startTime).getUTCFullYear();
+    const segYear = new Date(seg.startTime).getFullYear();
     const last = merged[merged.length - 1];
 
     if (last && last.year === segYear) {

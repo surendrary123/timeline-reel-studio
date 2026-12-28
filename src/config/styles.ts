@@ -26,7 +26,7 @@ export const MAP_STYLES: Record<MapStyleId, MapStyleConfig> = {
   satellite: {
     id: 'satellite',
     name: 'Satellite Cinematic',
-    description: 'Esri World Imagery aerial photography for dramatic journeys',
+    description: 'Esri World Imagery aerial view — natural terrain with no political border lines',
     tileUrlTemplate:
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles © Esri — Maxar, Earthstar Geographics, GIS User Community',
@@ -77,10 +77,10 @@ export const ASPECT_RATIOS: Record<AspectRatioId, AspectRatioPreset> = {
   '9:16': {
     id: '9:16',
     label: '9:16 Vertical',
-    subtitle: 'Reels / Shorts / TikTok',
+    subtitle: 'Reels / Shorts / Status',
     width: 1080,
     height: 1920,
-    platformHint: 'Instagram Reels, YouTube Shorts, TikTok',
+    platformHint: 'Instagram Reels, YouTube Shorts, WhatsApp Status, TikTok',
     hasReelsSafeZone: true,
     dimensionsByTier: {
       '720p': { width: 720, height: 1280 },

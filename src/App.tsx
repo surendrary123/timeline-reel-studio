@@ -929,10 +929,18 @@ export function App() {
                       >
                         <span>{m.name}</span>
                         <span className="option-sub">
-                          {m.isDark ? 'Dark Base' : 'Light Base'}
+                          {m.id === 'satellite'
+                            ? 'No border lines'
+                            : m.isDark
+                              ? 'Dark Base'
+                              : 'Light Base'}
                         </span>
                       </button>
                     ))}
+                  </div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                    Tip for public India posts: <strong>Satellite Cinematic</strong> displays
+                    natural terrain without political border overlays.
                   </div>
                 </div>
 

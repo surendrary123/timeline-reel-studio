@@ -101,6 +101,29 @@ export function PrivacyModal({ open, onClose }: ModalProps) {
         </div>
 
         <div className="modal-step">
+          <strong>India Readiness &amp; Map Borders Note:</strong>
+          <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+            <li>
+              <strong>Border-Free Option:</strong> Global base map providers may depict some
+              international boundaries differently from official Survey of India maps. When sharing
+              public Reels / YouTube Shorts / WhatsApp Status covering northern or northeastern
+              India, choose <strong>Satellite Cinematic</strong> — it shows natural aerial terrain
+              with <strong>no political border lines</strong> drawn.
+            </li>
+            <li>
+              <strong>Privacy &amp; Data Protection:</strong> Zero location data leaves your device
+              or is stored on any server, keeping personal data handling minimal and aligned with
+              India&apos;s DPDP Act privacy-by-design principles.
+            </li>
+            <li>
+              <strong>100% Free Worldwide:</strong> No API keys, no credit card, and no paid
+              subscriptions needed in India. Use <code>720p</code> export for smaller WhatsApp
+              Status files (default <code>28s</code> already fits the 30-second limit).
+            </li>
+          </ul>
+        </div>
+
+        <div className="modal-step">
           <strong>Transparent Anonymous Usage Analytics:</strong>
           <p style={{ margin: '6px 0 0' }}>
             We only count anonymous page visits and export format counts (by hour/day) with no

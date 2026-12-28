@@ -185,7 +185,7 @@ export function formatMonthYear(epochMs: number): string {
 
 export function formatKm(km: number): string {
   if (km >= 1000) {
-    return Math.round(km).toLocaleString('en-US');
+    return Math.round(km).toLocaleString(undefined);
   }
   if (km >= 100) {
     return Math.round(km).toString();
