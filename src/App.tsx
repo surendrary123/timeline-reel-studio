@@ -1,0 +1,1449 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Crosshair,
+  Database,
+  Download,
+  EyeOff,
+  FileJson,
+  Film,
+  HelpCircle,
+  Image as ImageIcon,
+  ListChecks,
+  Lock,
+  Map as MapIcon,
+  Music,
+  Palette,
+  Pause,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { ExportGuideModal, PrivacyModal } from './components/Modals';
+import {
+  ASPECT_RATIOS,
+  ASPECT_RATIO_LIST,
+  getTripColor,
+  MAP_STYLE_LIST,
+  PALETTE_LIST,
+  TRANSPORT_MODE_COLORS,
+  TRANSPORT_MODE_LABELS,
+} from './config/styles';
+import { createSyntheticDemoData } from './data/demoRoute';
+import { runExportJob, type ExportProgressUpdate, type ExportResult } from './engine/exportEngine';
+import {
+  buildTimelinePlan,
+  evaluateFrameState,
+  renderReelFrame,
+  screenPointToLatLng,
+} from './engine/reelRenderer';
+import { TileEngine } from './engine/tileEngine';
+import type {
+  AudioTrackInfo,
+  ExportFormat,
+  ParsedTimelineResult,
+  ReelSettings,
+  ResolutionTier,
+  WorkerResponseMessage,
+} from './types/timeline';
+import { trackExportCompleted, trackTimelineLoaded } from './utils/analytics';
+import { formatBytes, formatKm, formatMonthDay } from './utils/geo';
+import { applyHomeMask, detectMostVisitedCoord } from './utils/privacy';
+
+type InspectorTab = 'data' | 'style' | 'privacy' | 'trips' | 'export';
+
+const INITIAL_DEMO = createSyntheticDemoData(2026);
+
+const DEFAULT_SETTINGS: ReelSettings = {
+  selectedYear: INITIAL_DEMO.stats.years[0],
+  dateFrom: '',
+  dateTo: '',
+  minDistanceKm: 1,
+  durationSec: 28,
+  fps: 30,
+  resolution: '1080p',
+  aspectRatio: '9:16',
+  mapStyle: 'dark-matter',
+  colorMode: 'per-trip',
+  palette: 'neon',
+  gradientStart: '#00f5d4',
+  gradientEnd: '#ff4d9d',
+  lineWidth: 1.05,
+  showGlow: true,
+  showLeadingMarker: true,
+  showLabels: true,
+  showSafeZoneGuide: false,
+  showOutroCard: true,
+  cameraMode: 'follow',
+  homeMask: {
+    enabled: false,
+    radiusKm: 3,
+    center: null,
+    autoDetected: false,
+  },
+};
+
+export function App() {
+  const [timelineData, setTimelineData] = useState<ParsedTimelineResult>(INITIAL_DEMO);
+  const [isDemo, setIsDemo] = useState(true);
+  const [settings, setSettings] = useState<ReelSettings>(DEFAULT_SETTINGS);
+  const [excludedTripIds, setExcludedTripIds] = useState<Set<string>>(() => new Set());
+
+  const [activeTab, setActiveTab] = useState<InspectorTab>('data');
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
+  const [isPickingHome, setIsPickingHome] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  // Worker parsing state
+  const [isParsing, setIsParsing] = useState(false);
+  const [parseProgress, setParseProgress] = useState(0);
+  const [parseDetail, setParseDetail] = useState('');
+  const [parseError, setParseError] = useState<string | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+
+  // Playback state
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [progress, setProgress] = useState(0);
+  const progressRef = useRef(0);
+  const isPlayingRef = useRef(true);
+  const elapsedRef = useRef(0);
+
+  // Export state
+  const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('mp4');
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<ExportProgressUpdate | null>(null);
+  const [exportResult, setExportResult] = useState<ExportResult | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
+
+  // Local optional audio track (never uploaded)
+  const [audioTrack, setAudioTrack] = useState<AudioTrackInfo | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  // Canvas & tile engine refs
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const tileRedrawFlagRef = useRef(false);
+
+  const tileEngine = useMemo(
+    () =>
+      new TileEngine(() => {
+        tileRedrawFlagRef.current = true;
+      }),
+    []
+  );
+
+  // Fire anonymous demo event once on mount if analytics configured
+  useEffect(() => {
+    trackTimelineLoaded('demo');
+  }, []);
+
+  // Zero-data-retention cleanup on page unload / close
+  useEffect(() => {
+    const clearMemoryOnUnload = () => {
+      workerRef.current?.terminate();
+      workerRef.current = null;
+      exportAbortRef.current?.abort();
+      tileEngine.clear();
+    };
+    window.addEventListener('beforeunload', clearMemoryOnUnload);
+    window.addEventListener('pagehide', clearMemoryOnUnload);
+    return () => {
+      window.removeEventListener('beforeunload', clearMemoryOnUnload);
+      window.removeEventListener('pagehide', clearMemoryOnUnload);
+      clearMemoryOnUnload();
+    };
+  }, [tileEngine]);
+
+  // Filter trips by year, date range, and min distance
+  const yearFilteredTrips = useMemo(() => {
+    const fromMs = settings.dateFrom ? Date.parse(`${settings.dateFrom}T00:00:00Z`) : -Infinity;
+    const toMs = settings.dateTo ? Date.parse(`${settings.dateTo}T23:59:59Z`) : Infinity;
+    return timelineData.trips.filter(
+      (t) =>
+        t.year === settings.selectedYear &&
+        t.distanceKm >= settings.minDistanceKm &&
+        t.endTime >= fromMs &&
+        t.startTime <= toMs
+    );
+  }, [timelineData.trips, settings.selectedYear, settings.minDistanceKm, settings.dateFrom, settings.dateTo]);
+
+  // Apply Home Privacy Mask BEFORE previewing or exporting
+  const maskedOutput = useMemo(
+    () => applyHomeMask(yearFilteredTrips, settings.homeMask),
+    [yearFilteredTrips, settings.homeMask]
+  );
+
+  // Active trips after user's Trip Manager checkboxes
+  const activeTrips = useMemo(
+    () => maskedOutput.trips.filter((t) => !excludedTripIds.has(t.id)),
+    [maskedOutput.trips, excludedTripIds]
+  );
+
+  const previewDims = useMemo(() => {
+    const preset = ASPECT_RATIOS[settings.aspectRatio];
+    // Cap preview backing buffer cleanly at ~1080p for silky 60fps preview regardless of 4K export setting
+    const base = preset.dimensionsByTier['1080p'];
+    return { width: base.width, height: base.height };
+  }, [settings.aspectRatio]);
+
+  const exportDims = useMemo(
+    () => ASPECT_RATIOS[settings.aspectRatio].dimensionsByTier[settings.resolution],
+    [settings.aspectRatio, settings.resolution]
+  );
+
+  const plan = useMemo(
+    () => buildTimelinePlan(activeTrips, previewDims.width, previewDims.height, settings),
+    [activeTrips, previewDims.width, previewDims.height, settings]
+  );
+
+  // Keep refs synced for animation loop
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    progressRef.current = progress;
+  }, [progress]);
+
+  // Latest frame state ref for click-to-pick Home Mask coordinate
+  const lastCamRef = useRef(plan.overviewCamera);
+
+  // Main preview animation loop
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = performance.now();
+    let lastUiSync = 0;
+
+    const frame = (ts: number) => {
+      const dt = Math.min(0.1, (ts - lastTs) / 1000);
+      lastTs = ts;
+      elapsedRef.current += dt;
+
+      if (isPlayingRef.current && !isExporting && activeTrips.length > 0) {
+        const next = progressRef.current + dt / Math.max(5, settings.durationSec);
+        progressRef.current = next >= 1 ? 0 : next;
+        if (ts - lastUiSync > 90) {
+          lastUiSync = ts;
+          setProgress(progressRef.current);
+        }
+      }
+
+      const canvas = canvasRef.current;
+      if (canvas) {
+        if (canvas.width !== previewDims.width || canvas.height !== previewDims.height) {
+          canvas.width = previewDims.width;
+          canvas.height = previewDims.height;
+        }
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (ctx) {
+          const state = renderReelFrame({
+            ctx,
+            width: previewDims.width,
+            height: previewDims.height,
+            tileEngine,
+            plan,
+            settings,
+            progress: progressRef.current,
+            elapsedSec: elapsedRef.current,
+            isDemo,
+            isExport: false,
+          });
+          lastCamRef.current = state.camera;
+          tileRedrawFlagRef.current = false;
+        }
+      }
+
+      rafId = requestAnimationFrame(frame);
+    };
+
+    rafId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(rafId);
+  }, [activeTrips.length, isDemo, isExporting, plan, previewDims.height, previewDims.width, settings, tileEngine]);
+
+  const handleResetAll = useCallback(() => {
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    exportAbortRef.current?.abort();
+    tileEngine.clear();
+
+    const freshDemo = createSyntheticDemoData(2026);
+    setTimelineData(freshDemo);
+    setIsDemo(true);
+    setExcludedTripIds(new Set());
+    setAudioTrack(null);
+    setParseError(null);
+    setExportResult(null);
+    setExportError(null);
+    setExportProgress(null);
+    setIsPickingHome(false);
+    setSettings({
+      ...DEFAULT_SETTINGS,
+      selectedYear: freshDemo.stats.years[0],
+    });
+    progressRef.current = 0;
+    setProgress(0);
+    setIsPlaying(true);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [tileEngine]);
+
+  const handleParseFile = useCallback((file: File) => {
+    setParseError(null);
+    setExportResult(null);
+    setExportError(null);
+    setIsParsing(true);
+    setParseProgress(2);
+    setParseDetail(`Starting local worker for ${file.name}…`);
+
+    workerRef.current?.terminate();
+    const worker = new Worker(new URL('./workers/timelineParser.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    workerRef.current = worker;
+
+    worker.onmessage = (ev: MessageEvent<WorkerResponseMessage>) => {
+      const msg = ev.data;
+      if (msg.type === 'PROGRESS') {
+        setParseProgress(msg.progress);
+        setParseDetail(msg.detail);
+      } else if (msg.type === 'RESULT') {
+        setIsParsing(false);
+        setTimelineData(msg.payload);
+        setIsDemo(false);
+        setExcludedTripIds(new Set());
+
+        const bestYear = msg.payload.stats.years[0] ?? new Date().getFullYear();
+        const yearTrips = msg.payload.trips.filter((t) => t.year === bestYear);
+        const autoHome = detectMostVisitedCoord(yearTrips);
+
+        setSettings((prev) => ({
+          ...prev,
+          selectedYear: bestYear,
+          dateFrom: '',
+          dateTo: '',
+          homeMask: {
+            ...prev.homeMask,
+            center: prev.homeMask.center ?? autoHome,
+            autoDetected: Boolean(autoHome && !prev.homeMask.center),
+          },
+        }));
+        progressRef.current = 0;
+        setProgress(0);
+        setIsPlaying(true);
+        trackTimelineLoaded('user_file');
+        worker.terminate();
+        workerRef.current = null;
+      } else if (msg.type === 'ERROR') {
+        setIsParsing(false);
+        setParseError(msg.message);
+        worker.terminate();
+        workerRef.current = null;
+      }
+    };
+
+    worker.onerror = () => {
+      setIsParsing(false);
+      setParseError('Web Worker failed to initialize. Please try a different browser or file.');
+      worker.terminate();
+      workerRef.current = null;
+    };
+
+    worker.postMessage({ type: 'PARSE_FILE', file });
+  }, []);
+
+  const handleAudioFile = useCallback(async (file: File) => {
+    setAudioError(null);
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const buffer = await ctx.decodeAudioData(arrayBuf.slice(0));
+      await ctx.close();
+      setAudioTrack({
+        name: file.name,
+        durationSec: buffer.duration,
+        buffer,
+      });
+    } catch {
+      setAudioError('Could not decode audio file. Please pick a standard .mp3, .wav, or .m4a file.');
+    }
+  }, []);
+
+  const handleCanvasClick = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      if (!isPickingHome || !canvasRef.current) return;
+      const picked = screenPointToLatLng(e.clientX, e.clientY, canvasRef.current, lastCamRef.current);
+      setSettings((prev) => ({
+        ...prev,
+        homeMask: {
+          ...prev.homeMask,
+          enabled: true,
+          radiusKm: prev.homeMask.radiusKm === 0 ? 3 : prev.homeMask.radiusKm,
+          center: picked,
+          autoDetected: false,
+        },
+      }));
+      setIsPickingHome(false);
+    },
+    [isPickingHome]
+  );
+
+  const handleAutoDetectHome = useCallback(() => {
+    const detected = detectMostVisitedCoord(yearFilteredTrips);
+    if (!detected) return;
+    setSettings((prev) => ({
+      ...prev,
+      homeMask: {
+        ...prev.homeMask,
+        enabled: true,
+        radiusKm: prev.homeMask.radiusKm === 0 ? 3 : prev.homeMask.radiusKm,
+        center: detected,
+        autoDetected: true,
+      },
+    }));
+  }, [yearFilteredTrips]);
+
+  const handleStartExport = useCallback(async () => {
+    if (activeTrips.length === 0) {
+      setExportError('No trips match the current filters. Adjust year, distance, or trip checkboxes.');
+      return;
+    }
+
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setIsExporting(true);
+    setExportError(null);
+    setExportResult(null);
+    setExportProgress({ phase: 'preparing', progress: 2, detail: 'Initializing local encoder…' });
+
+    try {
+      const result = await runExportJob({
+        format: selectedFormat,
+        trips: activeTrips,
+        settings,
+        tileEngine,
+        isDemo,
+        audioTrack,
+        signal: controller.signal,
+        onProgress: (upd) => setExportProgress(upd),
+      });
+      setExportResult(result);
+      if (
+        result.format === 'mp4' ||
+        result.format === 'webm' ||
+        result.format === 'gif' ||
+        result.format === 'png' ||
+        result.format === 'jpg'
+      ) {
+        trackExportCompleted(result.format, settings.aspectRatio);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setExportError('Export cancelled.');
+      } else {
+        setExportError(err instanceof Error ? err.message : 'Export failed unexpectedly.');
+      }
+      setExportProgress(null);
+    } finally {
+      setIsExporting(false);
+      exportAbortRef.current = null;
+    }
+  }, [activeTrips, audioTrack, isDemo, selectedFormat, settings, tileEngine]);
+
+  const handleCancelExport = useCallback(() => {
+    exportAbortRef.current?.abort();
+  }, []);
+
+  const toggleTrip = useCallback((id: string) => {
+    setExcludedTripIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const currentSec = progress * settings.durationSec;
+  const formatTime = (s: number) => {
+    const clamped = Math.max(0, Math.floor(s));
+    const m = Math.floor(clamped / 60);
+    const rem = clamped % 60;
+    return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  };
+
+  // Compute CSS aspect ratio & max dimensions for crisp framing
+  const aspectCss =
+    settings.aspectRatio === '9:16'
+      ? '9 / 16'
+      : settings.aspectRatio === '16:9'
+        ? '16 / 9'
+        : settings.aspectRatio === '4:5'
+          ? '4 / 5'
+          : settings.aspectRatio === '1:1'
+            ? '1 / 1'
+            : '21 / 9';
+
+  const currentSummary = evaluateFrameState(plan, 1, previewDims.width, previewDims.height, settings);
+  const allShownSelected =
+    maskedOutput.trips.length > 0 && maskedOutput.trips.every((t) => !excludedTripIds.has(t.id));
+
+  return (
+    <div className="studio-shell">
+      {/* ---------- TOP BAR ---------- */}
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark">
+            <MapIcon size={18} />
+          </div>
+          <div>
+            <div className="brand-title">Timeline Reel Studio</div>
+            <div className="brand-sub">Private travel video, GIF &amp; poster generator</div>
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <span className="trust-pill" title="All processing runs in local browser RAM">
+            <ShieldCheck size={13} /> 100% Local · Zero Uploads
+          </span>
+          <button className="btn btn-sm" onClick={() => setShowGuideModal(true)}>
+            <HelpCircle size={13} /> Export Guide
+          </button>
+          <button className="btn btn-sm" onClick={() => setShowPrivacyModal(true)}>
+            <Lock size={13} /> Verify Privacy
+          </button>
+          <button
+            className="btn btn-sm btn-danger"
+            onClick={handleResetAll}
+            title="Clear all parsed location data from memory"
+          >
+            <Trash2 size={13} /> Clear RAM
+          </button>
+        </div>
+      </header>
+
+      {/* ---------- MAIN WORKSPACE ---------- */}
+      <main className="studio-body">
+        {/* CENTER STAGE */}
+        <section className="stage-column">
+          <div className="stage-toolbar">
+            <div className="ratio-strip" role="tablist" aria-label="Aspect Ratio">
+              {ASPECT_RATIO_LIST.map((preset) => (
+                <button
+                  key={preset.id}
+                  role="tab"
+                  aria-selected={settings.aspectRatio === preset.id}
+                  className={`ratio-chip ${settings.aspectRatio === preset.id ? 'active' : ''}`}
+                  onClick={() => setSettings((p) => ({ ...p, aspectRatio: preset.id }))}
+                  title={preset.platformHint}
+                >
+                  {preset.id}
+                </button>
+              ))}
+            </div>
+
+            <div className="stage-meta">
+              <span>
+                {exportDims.width}×{exportDims.height} · {settings.fps} FPS
+              </span>
+              {settings.aspectRatio === '9:16' && (
+                <button
+                  className={`btn btn-sm ${settings.showSafeZoneGuide ? 'btn-primary' : ''}`}
+                  onClick={() =>
+                    setSettings((p) => ({ ...p, showSafeZoneGuide: !p.showSafeZoneGuide }))
+                  }
+                >
+                  Safe Zone
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="stage-viewport">
+            <div
+              className={`canvas-frame ${isPickingHome ? 'picking' : ''}`}
+              style={{
+                aspectRatio: aspectCss,
+                height: settings.aspectRatio === '9:16' || settings.aspectRatio === '4:5' ? '100%' : 'auto',
+                width:
+                  settings.aspectRatio === '16:9' || settings.aspectRatio === '21:9'
+                    ? '100%'
+                    : 'auto',
+                maxHeight: '100%',
+                maxWidth: '100%',
+              }}
+            >
+              {isPickingHome && (
+                <div className="pick-banner">
+                  Click anywhere on the map to place your Home Privacy Mask
+                </div>
+              )}
+              <canvas
+                ref={canvasRef}
+                className="preview-canvas"
+                onClick={handleCanvasClick}
+                aria-label="Timeline Reel Preview Stage"
+              />
+            </div>
+          </div>
+
+          {/* PLAYBACK SCRUBBER */}
+          <div className="transport-bar">
+            <button
+              className="btn btn-sm"
+              onClick={() => setIsPlaying((v) => !v)}
+              aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+            >
+              {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+            </button>
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                progressRef.current = 0;
+                setProgress(0);
+                setIsPlaying(true);
+              }}
+              aria-label="Restart preview"
+            >
+              <RotateCcw size={14} />
+            </button>
+            <div className="transport-scrubber">
+              <input
+                type="range"
+                min={0}
+                max={1000}
+                value={Math.round(progress * 1000)}
+                className="scrubber-input"
+                aria-label="Timeline progress scrubber"
+                onChange={(e) => {
+                  const p = Number(e.target.value) / 1000;
+                  progressRef.current = p;
+                  setProgress(p);
+                }}
+              />
+              <span className="time-readout">
+                {formatTime(currentSec)} / {formatTime(settings.durationSec)}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* RIGHT STUDIO INSPECTOR */}
+        <aside className="inspector">
+          <nav className="inspector-tabs" aria-label="Studio Controls">
+            <button
+              className={`tab-btn ${activeTab === 'data' ? 'active' : ''}`}
+              onClick={() => setActiveTab('data')}
+            >
+              <Database size={15} /> Data
+            </button>
+            <button
+              className={`tab-btn ${activeTab === 'style' ? 'active' : ''}`}
+              onClick={() => setActiveTab('style')}
+            >
+              <Palette size={15} /> Style
+            </button>
+            <button
+              className={`tab-btn ${activeTab === 'privacy' ? 'active' : ''}`}
+              onClick={() => setActiveTab('privacy')}
+            >
+              <EyeOff size={15} /> Mask
+            </button>
+            <button
+              className={`tab-btn ${activeTab === 'trips' ? 'active' : ''}`}
+              onClick={() => setActiveTab('trips')}
+            >
+              <ListChecks size={15} /> Trips
+            </button>
+            <button
+              className={`tab-btn ${activeTab === 'export' ? 'active' : ''}`}
+              onClick={() => setActiveTab('export')}
+            >
+              <Download size={15} /> Export
+            </button>
+          </nav>
+
+          <div className="inspector-content">
+            {/* ---------- TAB: DATA ---------- */}
+            {activeTab === 'data' && (
+              <>
+                <div
+                  className={`dropzone ${isDragOver ? 'dragover' : ''}`}
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(true);
+                  }}
+                  onDragLeave={() => setIsDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(false);
+                    const file = e.dataTransfer.files[0];
+                    if (file) handleParseFile(file);
+                  }}
+                >
+                  <Upload size={22} color="#00f5d4" />
+                  <div className="dropzone-title">Drop Google Timeline.json here</div>
+                  <div className="dropzone-sub">
+                    Supports modern <strong>semanticSegments</strong>, legacy{' '}
+                    <strong>timelineObjects</strong>, and raw <strong>locations</strong> (up to
+                    150+ MB via Web Worker).
+                  </div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden-input"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleParseFile(f);
+                    }}
+                  />
+                </div>
+
+                <div className="privacy-badge-box">
+                  <ShieldCheck size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <div>
+                    <strong>100% Local Processing</strong> — Your <code>Timeline.json</code> never
+                    leaves your device.{' '}
+                    <button
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        padding: 0,
+                        color: '#4ade80',
+                        textDecoration: 'underline',
+                        cursor: 'pointer',
+                        fontSize: 11,
+                        fontWeight: 700,
+                      }}
+                      onClick={() => setShowPrivacyModal(true)}
+                    >
+                      Verify zero uploads
+                    </button>
+                  </div>
+                </div>
+
+                {isParsing && (
+                  <div className="section-card">
+                    <div className="field-row">
+                      <span className="field-label">Parsing in Web Worker…</span>
+                      <span className="field-value">{parseProgress}%</span>
+                    </div>
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${parseProgress}%` }} />
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{parseDetail}</div>
+                  </div>
+                )}
+
+                {parseError && <div className="notice-box error">{parseError}</div>}
+
+                <div className="section-card">
+                  <div className="section-title">
+                    <span>{isDemo ? 'Active Demo Dataset' : 'Loaded Timeline File'}</span>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setShowGuideModal(true)}
+                    >
+                      How to export?
+                    </button>
+                  </div>
+
+                  <div style={{ fontSize: 12, fontWeight: 700, wordBreak: 'break-word' }}>
+                    {timelineData.stats.fileName}
+                  </div>
+                  <div className="stats-mini-grid">
+                    <div className="stat-box">
+                      <div className="stat-val">{activeTrips.length}</div>
+                      <div className="stat-lbl">Active Trips</div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="stat-val">{formatKm(currentSummary.cumulativeKm)} km</div>
+                      <div className="stat-lbl">Total Distance</div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="stat-val">{timelineData.stats.schema}</div>
+                      <div className="stat-lbl">Schema Detected</div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="stat-val">
+                        {timelineData.stats.fileSizeBytes > 0
+                          ? formatBytes(timelineData.stats.fileSizeBytes)
+                          : 'Built-in'}
+                      </div>
+                      <div className="stat-lbl">Source Size</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="section-card">
+                  <div className="section-title">Filters</div>
+
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="year-select">
+                      Year
+                    </label>
+                    <select
+                      id="year-select"
+                      className="select-input"
+                      value={settings.selectedYear}
+                      onChange={(e) => {
+                        setExcludedTripIds(new Set());
+                        setSettings((p) => ({
+                          ...p,
+                          selectedYear: Number(e.target.value),
+                          dateFrom: '',
+                          dateTo: '',
+                        }));
+                        progressRef.current = 0;
+                        setProgress(0);
+                      }}
+                    >
+                      {timelineData.stats.years.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid-2">
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="date-from">
+                        From Date
+                      </label>
+                      <input
+                        id="date-from"
+                        type="date"
+                        className="text-input"
+                        value={settings.dateFrom}
+                        onChange={(e) => setSettings((p) => ({ ...p, dateFrom: e.target.value }))}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label className="field-label" htmlFor="date-to">
+                        To Date
+                      </label>
+                      <input
+                        id="date-to"
+                        type="date"
+                        className="text-input"
+                        value={settings.dateTo}
+                        onChange={(e) => setSettings((p) => ({ ...p, dateTo: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field-group">
+                    <div className="field-row">
+                      <label className="field-label" htmlFor="min-dist">
+                        Minimum Trip Distance
+                      </label>
+                      <span className="field-value">{settings.minDistanceKm} km</span>
+                    </div>
+                    <input
+                      id="min-dist"
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={1}
+                      value={settings.minDistanceKm}
+                      className="range-input"
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, minDistanceKm: Number(e.target.value) }))
+                      }
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* ---------- TAB: STYLE ---------- */}
+            {activeTab === 'style' && (
+              <>
+                <div className="section-card">
+                  <div className="section-title">Free Map Theme</div>
+                  <div className="grid-2">
+                    {MAP_STYLE_LIST.map((m) => (
+                      <button
+                        key={m.id}
+                        className={`option-tile ${settings.mapStyle === m.id ? 'active' : ''}`}
+                        onClick={() => setSettings((p) => ({ ...p, mapStyle: m.id }))}
+                      >
+                        <span>{m.name}</span>
+                        <span className="option-sub">
+                          {m.isDark ? 'Dark Base' : 'Light Base'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="section-card">
+                  <div className="section-title">Route Color Mode</div>
+                  <div className="grid-3">
+                    <button
+                      className={`option-tile ${settings.colorMode === 'per-trip' ? 'active' : ''}`}
+                      onClick={() => setSettings((p) => ({ ...p, colorMode: 'per-trip' }))}
+                    >
+                      Neon Trip
+                    </button>
+                    <button
+                      className={`option-tile ${settings.colorMode === 'transport-mode' ? 'active' : ''}`}
+                      onClick={() => setSettings((p) => ({ ...p, colorMode: 'transport-mode' }))}
+                    >
+                      By Mode
+                    </button>
+                    <button
+                      className={`option-tile ${settings.colorMode === 'gradient' ? 'active' : ''}`}
+                      onClick={() => setSettings((p) => ({ ...p, colorMode: 'gradient' }))}
+                    >
+                      Gradient
+                    </button>
+                  </div>
+
+                  {settings.colorMode === 'per-trip' && (
+                    <div className="grid-3">
+                      {PALETTE_LIST.map((pal) => (
+                        <button
+                          key={pal.id}
+                          className={`option-tile ${settings.palette === pal.id ? 'active' : ''}`}
+                          onClick={() => setSettings((p) => ({ ...p, palette: pal.id }))}
+                        >
+                          <span>{pal.name.split(' ')[0]}</span>
+                          <div className="palette-dots">
+                            {pal.colors.slice(0, 4).map((c) => (
+                              <span
+                                key={c}
+                                className="palette-dot"
+                                style={{ backgroundColor: c }}
+                              />
+                            ))}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {settings.colorMode === 'gradient' && (
+                    <div className="grid-2">
+                      <label className="color-input-wrap">
+                        <input
+                          type="color"
+                          className="color-input"
+                          value={settings.gradientStart}
+                          onChange={(e) =>
+                            setSettings((p) => ({ ...p, gradientStart: e.target.value }))
+                          }
+                        />
+                        <span className="field-label">Start</span>
+                      </label>
+                      <label className="color-input-wrap">
+                        <input
+                          type="color"
+                          className="color-input"
+                          value={settings.gradientEnd}
+                          onChange={(e) =>
+                            setSettings((p) => ({ ...p, gradientEnd: e.target.value }))
+                          }
+                        />
+                        <span className="field-label">End</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {settings.colorMode === 'transport-mode' && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {(['FLIGHT', 'TRAIN', 'DRIVE', 'CYCLE', 'WALK'] as const).map((k) => (
+                        <span
+                          key={k}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            fontSize: 10,
+                            padding: '3px 8px',
+                            borderRadius: 999,
+                            background: 'var(--bg-panel)',
+                            border: '1px solid var(--border-subtle)',
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: '50%',
+                              background: TRANSPORT_MODE_COLORS[k],
+                            }}
+                          />
+                          {TRANSPORT_MODE_LABELS[k]}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="section-card">
+                  <div className="section-title">Animation &amp; Camera</div>
+
+                  <div className="grid-2">
+                    <button
+                      className={`option-tile ${settings.cameraMode === 'follow' ? 'active' : ''}`}
+                      onClick={() => setSettings((p) => ({ ...p, cameraMode: 'follow' }))}
+                    >
+                      Dynamic Follow
+                      <span className="option-sub">Cinematic pan &amp; zoom</span>
+                    </button>
+                    <button
+                      className={`option-tile ${settings.cameraMode === 'overview' ? 'active' : ''}`}
+                      onClick={() => setSettings((p) => ({ ...p, cameraMode: 'overview' }))}
+                    >
+                      Fixed Overview
+                      <span className="option-sub">Full region framing</span>
+                    </button>
+                  </div>
+
+                  <div className="field-group">
+                    <div className="field-row">
+                      <label className="field-label" htmlFor="duration-slider">
+                        Animation Duration
+                      </label>
+                      <span className="field-value">{settings.durationSec}s</span>
+                    </div>
+                    <input
+                      id="duration-slider"
+                      type="range"
+                      min={10}
+                      max={60}
+                      step={1}
+                      value={settings.durationSec}
+                      className="range-input"
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, durationSec: Number(e.target.value) }))
+                      }
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <div className="field-row">
+                      <label className="field-label" htmlFor="thickness-slider">
+                        Line Thickness
+                      </label>
+                      <span className="field-value">{settings.lineWidth.toFixed(1)}×</span>
+                    </div>
+                    <input
+                      id="thickness-slider"
+                      type="range"
+                      min={0.6}
+                      max={2.2}
+                      step={0.1}
+                      value={settings.lineWidth}
+                      className="range-input"
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, lineWidth: Number(e.target.value) }))
+                      }
+                    />
+                  </div>
+
+                  <label className="toggle-row">
+                    <span>Route Neon Glow Effect</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showGlow}
+                      onChange={(e) => setSettings((p) => ({ ...p, showGlow: e.target.checked }))}
+                    />
+                  </label>
+                  <label className="toggle-row">
+                    <span>Pulsing Leading Marker</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showLeadingMarker}
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, showLeadingMarker: e.target.checked }))
+                      }
+                    />
+                  </label>
+                  <label className="toggle-row">
+                    <span>Trip Labels</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showLabels}
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, showLabels: e.target.checked }))
+                      }
+                    />
+                  </label>
+                  <label className="toggle-row">
+                    <span>&ldquo;Year Wrapped&rdquo; Outro Stats Card</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showOutroCard}
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, showOutroCard: e.target.checked }))
+                      }
+                    />
+                  </label>
+                </div>
+              </>
+            )}
+
+            {/* ---------- TAB: PRIVACY / HOME MASK ---------- */}
+            {activeTab === 'privacy' && (
+              <>
+                <div className="section-card">
+                  <div className="section-title">
+                    <span>Home Radius Privacy Mask</span>
+                    <ShieldAlert size={14} color="#fb7185" />
+                  </div>
+                  <p style={{ margin: 0, fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    Automatically clip and hide every GPS point inside a chosen radius around your
+                    home before exporting videos, GIFs, posters, or GeoJSON/GPX files.
+                  </p>
+
+                  <label className="toggle-row">
+                    <span>Enable Home Privacy Mask</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.homeMask.enabled}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        const autoCenter =
+                          enabled && !settings.homeMask.center
+                            ? detectMostVisitedCoord(yearFilteredTrips)
+                            : settings.homeMask.center;
+                        setSettings((p) => ({
+                          ...p,
+                          homeMask: {
+                            ...p.homeMask,
+                            enabled,
+                            center: autoCenter,
+                            autoDetected: Boolean(enabled && !p.homeMask.center && autoCenter),
+                          },
+                        }));
+                      }}
+                    />
+                  </label>
+
+                  <div className="field-group">
+                    <span className="field-label">Mask Radius</span>
+                    <div className="grid-4">
+                      {([0, 1, 3, 5] as const).map((km) => (
+                        <button
+                          key={km}
+                          className={`option-tile ${settings.homeMask.radiusKm === km ? 'active' : ''}`}
+                          onClick={() =>
+                            setSettings((p) => ({
+                              ...p,
+                              homeMask: {
+                                ...p.homeMask,
+                                radiusKm: km,
+                                enabled: km > 0 ? true : false,
+                                center:
+                                  km > 0 && !p.homeMask.center
+                                    ? detectMostVisitedCoord(yearFilteredTrips)
+                                    : p.homeMask.center,
+                              },
+                            }))
+                          }
+                        >
+                          {km} km
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid-2">
+                    <button className="btn btn-sm" onClick={handleAutoDetectHome}>
+                      <Sparkles size={13} /> Auto-Detect
+                    </button>
+                    <button
+                      className={`btn btn-sm ${isPickingHome ? 'btn-danger' : ''}`}
+                      onClick={() => setIsPickingHome((v) => !v)}
+                    >
+                      <Crosshair size={13} /> {isPickingHome ? 'Cancel Pick' : 'Pick on Map'}
+                    </button>
+                  </div>
+
+                  {settings.homeMask.center && (
+                    <div className="notice-box success">
+                      <strong>Mask center set</strong> ({settings.homeMask.autoDetected ? 'auto-detected most visited' : 'manual pick'}) —{' '}
+                      {settings.homeMask.center.lat.toFixed(2)}°,{' '}
+                      {settings.homeMask.center.lng.toFixed(2)}°.{' '}
+                      <br />
+                      <strong>{maskedOutput.maskedPointsCount}</strong> route point
+                      {maskedOutput.maskedPointsCount === 1 ? '' : 's'} currently clipped inside{' '}
+                      {settings.homeMask.radiusKm} km.
+                    </div>
+                  )}
+                </div>
+
+                <div className="notice-box">
+                  The red dashed privacy ring is shown <strong>only in the live preview</strong> to
+                  help you verify coverage. It is automatically hidden in every exported video,
+                  GIF, and poster.
+                </div>
+              </>
+            )}
+
+            {/* ---------- TAB: TRIPS MANAGER ---------- */}
+            {activeTab === 'trips' && (
+              <div className="section-card">
+                <div className="section-title">
+                  <span>
+                    Detected Trips ({activeTrips.length}/{maskedOutput.trips.length})
+                  </span>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      if (allShownSelected) {
+                        setExcludedTripIds(new Set(maskedOutput.trips.map((t) => t.id)));
+                      } else {
+                        setExcludedTripIds(new Set());
+                      }
+                    }}
+                  >
+                    {allShownSelected ? 'Uncheck All' : 'Select All'}
+                  </button>
+                </div>
+
+                {maskedOutput.trips.length === 0 ? (
+                  <div className="notice-box warn">
+                    No trips left after your filters / Home Privacy Mask.
+                  </div>
+                ) : (
+                  <div className="trip-list">
+                    {maskedOutput.trips.map((trip, i) => {
+                      const excluded = excludedTripIds.has(trip.id);
+                      const color =
+                        settings.colorMode === 'transport-mode'
+                          ? TRANSPORT_MODE_COLORS[trip.activity]
+                          : settings.colorMode === 'gradient'
+                            ? settings.gradientStart
+                            : getTripColor(settings.palette, trip.colorIndex);
+                      return (
+                        <label
+                          key={trip.id}
+                          className={`trip-item ${excluded ? 'excluded' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={!excluded}
+                            onChange={() => toggleTrip(trip.id)}
+                          />
+                          <span className="trip-swatch" style={{ backgroundColor: color }} />
+                          <div className="trip-info">
+                            <div className="trip-title">
+                              {trip.label ?? `Trip ${i + 1} · ${TRANSPORT_MODE_LABELS[trip.activity]}`}
+                            </div>
+                            <div className="trip-sub">
+                              {formatMonthDay(trip.startTime)} · {formatKm(trip.distanceKm)} km ·{' '}
+                              {trip.activity}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ---------- TAB: EXPORT ---------- */}
+            {activeTab === 'export' && (
+              <>
+                <div className="section-card">
+                  <div className="section-title">Export Format</div>
+                  <div className="grid-2">
+                    {(
+                      [
+                        { id: 'mp4', name: 'MP4 (H.264)', desc: 'Primary · WebCodecs', icon: Film },
+                        { id: 'webm', name: 'WebM (VP9)', desc: 'High compression', icon: Film },
+                        { id: 'gif', name: 'Animated GIF', desc: 'Looping preview', icon: Sparkles },
+                        { id: 'png', name: 'Poster PNG', desc: 'Lossless summary', icon: ImageIcon },
+                        { id: 'jpg', name: 'Poster JPG', desc: 'Compact image', icon: ImageIcon },
+                        { id: 'geojson', name: 'GeoJSON', desc: 'GIS route data', icon: FileJson },
+                        { id: 'gpx', name: 'GPX Track', desc: 'Fitness/map apps', icon: FileJson },
+                      ] as const
+                    ).map((fmt) => {
+                      const Icon = fmt.icon;
+                      return (
+                        <button
+                          key={fmt.id}
+                          className={`export-format-btn ${selectedFormat === fmt.id ? 'active' : ''}`}
+                          onClick={() => {
+                            setSelectedFormat(fmt.id);
+                            setExportResult(null);
+                            setExportError(null);
+                          }}
+                        >
+                          <Icon size={15} color={selectedFormat === fmt.id ? '#00f5d4' : '#94a3b8'} />
+                          <div>
+                            <div className="export-format-name">{fmt.name}</div>
+                            <div className="export-format-desc">{fmt.desc}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {(selectedFormat === 'mp4' ||
+                  selectedFormat === 'webm' ||
+                  selectedFormat === 'png' ||
+                  selectedFormat === 'jpg' ||
+                  selectedFormat === 'gif') && (
+                  <div className="section-card">
+                    <div className="section-title">Quality Settings</div>
+
+                    <div className="field-group">
+                      <span className="field-label">Resolution Tier</span>
+                      <div className="grid-3">
+                        {(['720p', '1080p', '4k'] as ResolutionTier[]).map((tier) => {
+                          const d = ASPECT_RATIOS[settings.aspectRatio].dimensionsByTier[tier];
+                          return (
+                            <button
+                              key={tier}
+                              className={`option-tile ${settings.resolution === tier ? 'active' : ''}`}
+                              onClick={() => setSettings((p) => ({ ...p, resolution: tier }))}
+                            >
+                              {tier.toUpperCase()}
+                              <span className="option-sub">
+                                {d.width}×{d.height}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {(selectedFormat === 'mp4' || selectedFormat === 'webm') && (
+                      <div className="field-group">
+                        <span className="field-label">Framerate</span>
+                        <div className="grid-2">
+                          {([30, 60] as const).map((fps) => (
+                            <button
+                              key={fps}
+                              className={`option-tile ${settings.fps === fps ? 'active' : ''}`}
+                              onClick={() => setSettings((p) => ({ ...p, fps }))}
+                            >
+                              {fps} FPS
+                              <span className="option-sub">
+                                {fps === 30 ? 'Balanced & Fast' : 'Ultra-Smooth'}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(selectedFormat === 'mp4' || selectedFormat === 'webm') && (
+                  <div className="section-card">
+                    <div className="section-title">
+                      <span>Background Audio (Optional)</span>
+                      <Music size={13} />
+                    </div>
+                    {audioTrack ? (
+                      <div className="audio-pill">
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {audioTrack.name} ({Math.round(audioTrack.durationSec)}s)
+                        </span>
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setAudioTrack(null)}
+                          aria-label="Remove audio"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => audioInputRef.current?.click()}
+                      >
+                        <Music size={13} /> Add Local .mp3 / .wav Track
+                      </button>
+                    )}
+                    <input
+                      ref={audioInputRef}
+                      type="file"
+                      accept="audio/*,.mp3,.wav,.m4a"
+                      className="hidden-input"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleAudioFile(f);
+                      }}
+                    />
+                    <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                      Muxed locally with WebCodecs + automatic 2s fade-out. Never uploaded.
+                    </div>
+                    {audioError && <div className="notice-box error">{audioError}</div>}
+                  </div>
+                )}
+
+                <div className="section-card">
+                  {!isExporting ? (
+                    <button
+                      className="btn btn-primary"
+                      style={{ width: '100%', padding: '12px 16px', fontSize: 13 }}
+                      onClick={handleStartExport}
+                      disabled={activeTrips.length === 0}
+                    >
+                      <Download size={16} /> Export {selectedFormat.toUpperCase()} Locally
+                    </button>
+                  ) : (
+                    <>
+                      <div className="field-row">
+                        <span className="field-label">
+                          {exportProgress?.detail ?? 'Exporting…'}
+                        </span>
+                        <span className="field-value">{exportProgress?.progress ?? 0}%</span>
+                      </div>
+                      <div className="progress-track">
+                        <div
+                          className="progress-fill"
+                          style={{ width: `${exportProgress?.progress ?? 0}%` }}
+                        />
+                      </div>
+                      <button className="btn btn-danger btn-sm" onClick={handleCancelExport}>
+                        <X size={13} /> Cancel Export
+                      </button>
+                    </>
+                  )}
+
+                  {exportError && <div className="notice-box error">{exportError}</div>}
+
+                  {exportResult && (
+                    <div className="notice-box success">
+                      <strong>Downloaded {exportResult.fileName}</strong> (
+                      {formatBytes(exportResult.fileSizeBytes)}) via{' '}
+                      <code>{exportResult.engine}</code>.
+                    </div>
+                  )}
+
+                  {exportResult?.usedWebmFallback && (
+                    <div className="notice-box warn">
+                      Your browser&apos;s WebCodecs H.264 encoder wasn&apos;t available, so we
+                      exported a crisp <code>.webm</code> file instead. You can upload it directly
+                      to YouTube or convert to MP4 locally with HandBrake / FFmpeg.
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </aside>
+      </main>
+
+      <PrivacyModal open={showPrivacyModal} onClose={() => setShowPrivacyModal(false)} />
+      <ExportGuideModal open={showGuideModal} onClose={() => setShowGuideModal(false)} />
+    </div>
+  );
+}

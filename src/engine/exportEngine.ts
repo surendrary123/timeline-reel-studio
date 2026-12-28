@@ -1,0 +1,598 @@
+import {
+  AudioBufferSource,
+  BufferTarget,
+  canEncodeAudio,
+  canEncodeVideo,
+  CanvasSource,
+  Mp4OutputFormat,
+  Output,
+  QUALITY_HIGH,
+  QUALITY_MEDIUM,
+  WebMOutputFormat,
+} from 'mediabunny';
+import { ASPECT_RATIOS, MAP_STYLES } from '../config/styles';
+import type { AudioTrackInfo, ExportFormat, ReelSettings, Trip } from '../types/timeline';
+import { buildGeoJson, buildGpx, triggerBlobDownload } from '../utils/gisExport';
+import { buildTimelinePlan, getPrefetchCameras, renderReelFrame } from './reelRenderer';
+import { TileEngine } from './tileEngine';
+
+export interface ExportProgressUpdate {
+  phase: 'preparing' | 'rendering' | 'encoding' | 'done';
+  progress: number; // 0..100
+  detail: string;
+}
+
+export interface ExportResult {
+  format: ExportFormat;
+  actualExtension: string;
+  engine: 'webcodecs-mediabunny' | 'mediarecorder-fallback' | 'gif-worker' | 'canvas-poster' | 'gis';
+  fileName: string;
+  fileSizeBytes: number;
+  usedWebmFallback?: boolean;
+}
+
+export interface ExportJobParams {
+  format: ExportFormat;
+  trips: Trip[];
+  settings: ReelSettings;
+  tileEngine: TileEngine;
+  isDemo: boolean;
+  audioTrack: AudioTrackInfo | null;
+  signal: AbortSignal;
+  onProgress: (update: ExportProgressUpdate) => void;
+}
+
+function makeBaseFileName(settings: ReelSettings, isDemo: boolean): string {
+  const ratioSlug = settings.aspectRatio.replace(':', 'x');
+  const tag = isDemo ? 'demo' : 'timeline';
+  return `timeline-reel-${tag}-${settings.selectedYear}-${ratioSlug}`;
+}
+
+/** Trim/loop audio buffer to target duration and apply smooth 2s fade-out locally via Web Audio */
+async function prepareAudioBufferWithFade(
+  source: AudioBuffer,
+  targetDurationSec: number
+): Promise<AudioBuffer> {
+  const sampleRate = source.sampleRate;
+  const channels = Math.min(2, source.numberOfChannels);
+  const totalSamples = Math.max(1, Math.floor(targetDurationSec * sampleRate));
+  const ctx = new OfflineAudioContext(channels, totalSamples, sampleRate);
+
+  const srcNode = ctx.createBufferSource();
+  srcNode.buffer = source;
+  srcNode.loop = source.duration < targetDurationSec;
+
+  const gain = ctx.createGain();
+  const fadeDur = Math.min(2.2, targetDurationSec * 0.25);
+  const fadeStart = Math.max(0, targetDurationSec - fadeDur);
+
+  gain.gain.setValueAtTime(0.85, 0);
+  gain.gain.setValueAtTime(0.85, fadeStart);
+  gain.gain.linearRampToValueAtTime(0.001, targetDurationSec);
+
+  srcNode.connect(gain);
+  gain.connect(ctx.destination);
+  srcNode.start(0);
+
+  return ctx.startRendering();
+}
+
+function ensureEven(n: number): number {
+  return n % 2 === 0 ? n : n - 1;
+}
+
+/** Primary WebCodecs + mediabunny hardware-accelerated MP4/WebM export */
+async function exportWithMediabunny(
+  params: ExportJobParams,
+  width: number,
+  height: number,
+  targetFormat: 'mp4' | 'webm'
+): Promise<ExportResult | null> {
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    return null;
+  }
+
+  const desiredCodec = targetFormat === 'mp4' ? 'avc' : 'vp9';
+  const supported = await canEncodeVideo(desiredCodec, { width, height }).catch(() => false);
+  if (!supported) {
+    return null;
+  }
+
+  const { trips, settings, tileEngine, isDemo, audioTrack, signal, onProgress } = params;
+  const offscreen = document.createElement('canvas');
+  offscreen.width = width;
+  offscreen.height = height;
+  const ctx = offscreen.getContext('2d', { alpha: false });
+  if (!ctx) return null;
+
+  const plan = buildTimelinePlan(trips, width, height, settings);
+  const style = MAP_STYLES[settings.mapStyle];
+
+  onProgress({
+    phase: 'preparing',
+    progress: 6,
+    detail: 'Caching map tiles along route before encoding…',
+  });
+  await tileEngine.prefetchViewport(
+    style,
+    width,
+    height,
+    getPrefetchCameras(plan, width, height, settings),
+    4200
+  );
+  if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError');
+
+  const target = new BufferTarget();
+  const output = new Output({
+    format:
+      targetFormat === 'mp4'
+        ? new Mp4OutputFormat({ fastStart: 'in-memory' })
+        : new WebMOutputFormat(),
+    target,
+  });
+
+  const videoSource = new CanvasSource(offscreen, {
+    codec: desiredCodec,
+    quality: settings.resolution === '4k' ? QUALITY_HIGH : QUALITY_HIGH,
+    keyFrameInterval: 2,
+  });
+  output.addVideoTrack(videoSource);
+
+  let audioSource: AudioBufferSource | null = null;
+  let preparedAudio: AudioBuffer | null = null;
+  if (audioTrack) {
+    const audioCodec = targetFormat === 'mp4' ? 'aac' : 'opus';
+    const audioOk = await canEncodeAudio(audioCodec).catch(() => false);
+    if (audioOk) {
+      preparedAudio = await prepareAudioBufferWithFade(audioTrack.buffer, settings.durationSec);
+      audioSource = new AudioBufferSource({
+        codec: audioCodec,
+        quality: QUALITY_MEDIUM,
+      });
+      output.addAudioTrack(audioSource);
+    }
+  }
+
+  await output.start();
+
+  const fps = settings.fps;
+  const totalFrames = Math.max(30, Math.round(settings.durationSec * fps));
+  const frameDuration = 1 / fps;
+
+  try {
+    for (let i = 0; i < totalFrames; i++) {
+      if (signal.aborted) {
+        await output.cancel().catch(() => undefined);
+        throw new DOMException('Export cancelled', 'AbortError');
+      }
+
+      const tSec = i * frameDuration;
+      const progress = totalFrames > 1 ? i / (totalFrames - 1) : 1;
+
+      renderReelFrame({
+        ctx,
+        width,
+        height,
+        tileEngine,
+        plan,
+        settings,
+        progress,
+        elapsedSec: tSec,
+        isDemo,
+        isExport: true,
+      });
+
+      await videoSource.add(tSec, frameDuration);
+
+      // Yield occasionally so UI progress bar stays responsive
+      if (i % 2 === 0 || i === totalFrames - 1) {
+        const pct = 10 + Math.round((i / totalFrames) * 80);
+        onProgress({
+          phase: 'rendering',
+          progress: pct,
+          detail: `Encoding frame ${i + 1} / ${totalFrames} (${targetFormat.toUpperCase()} · WebCodecs)`,
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    videoSource.close();
+
+    if (audioSource && preparedAudio) {
+      onProgress({
+        phase: 'encoding',
+        progress: 92,
+        detail: 'Muxing local audio track with fade-out…',
+      });
+      await audioSource.add(preparedAudio);
+      audioSource.close();
+    }
+
+    onProgress({
+      phase: 'encoding',
+      progress: 96,
+      detail: `Finalizing ${targetFormat.toUpperCase()} container…`,
+    });
+    await output.finalize();
+
+    const buffer = target.buffer;
+    if (!buffer || buffer.byteLength === 0) {
+      throw new Error('Output buffer was empty after encoding.');
+    }
+
+    const mime = targetFormat === 'mp4' ? 'video/mp4' : 'video/webm';
+    const blob = new Blob([buffer], { type: mime });
+    const fileName = `${makeBaseFileName(settings, isDemo)}.${targetFormat}`;
+    triggerBlobDownload(blob, fileName);
+
+    onProgress({ phase: 'done', progress: 100, detail: `Saved ${fileName}` });
+
+    return {
+      format: targetFormat,
+      actualExtension: targetFormat,
+      engine: 'webcodecs-mediabunny',
+      fileName,
+      fileSizeBytes: blob.size,
+      usedWebmFallback: false,
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    await output.cancel().catch(() => undefined);
+    // Allow seamless fallback to MediaRecorder
+    return null;
+  }
+}
+
+function pickMediaRecorderMime(preferMp4: boolean): { mime: string; ext: 'mp4' | 'webm' } {
+  const candidates: Array<{ mime: string; ext: 'mp4' | 'webm' }> = preferMp4
+    ? [
+        { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
+        { mime: 'video/mp4;codecs=avc1', ext: 'mp4' },
+        { mime: 'video/mp4', ext: 'mp4' },
+        { mime: 'video/webm;codecs=vp9', ext: 'webm' },
+        { mime: 'video/webm;codecs=vp8', ext: 'webm' },
+        { mime: 'video/webm', ext: 'webm' },
+      ]
+    : [
+        { mime: 'video/webm;codecs=vp9', ext: 'webm' },
+        { mime: 'video/webm;codecs=vp8', ext: 'webm' },
+        { mime: 'video/webm', ext: 'webm' },
+      ];
+
+  for (const c of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c.mime)) {
+      return c;
+    }
+  }
+  return { mime: 'video/webm', ext: 'webm' };
+}
+
+/** Fallback real-time canvas recording via MediaRecorder */
+async function exportWithMediaRecorder(
+  params: ExportJobParams,
+  width: number,
+  height: number,
+  preferMp4: boolean
+): Promise<ExportResult> {
+  const { trips, settings, tileEngine, isDemo, signal, onProgress } = params;
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('This browser supports neither WebCodecs nor MediaRecorder video export.');
+  }
+
+  const offscreen = document.createElement('canvas');
+  offscreen.width = width;
+  offscreen.height = height;
+  const ctx = offscreen.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('Unable to initialize export canvas.');
+
+  const plan = buildTimelinePlan(trips, width, height, settings);
+  const style = MAP_STYLES[settings.mapStyle];
+
+  onProgress({
+    phase: 'preparing',
+    progress: 6,
+    detail: 'Caching map tiles before recording…',
+  });
+  await tileEngine.prefetchViewport(
+    style,
+    width,
+    height,
+    getPrefetchCameras(plan, width, height, settings),
+    3500
+  );
+  if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError');
+
+  const chosen = pickMediaRecorderMime(preferMp4);
+  const stream = offscreen.captureStream(settings.fps);
+  const recorder = new MediaRecorder(stream, {
+    mimeType: chosen.mime,
+    videoBitsPerSecond: settings.resolution === '4k' ? 14_000_000 : 8_000_000,
+  });
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  const stopped = new Promise<Blob>((resolve, reject) => {
+    recorder.onstop = () => resolve(new Blob(chunks, { type: chosen.mime }));
+    recorder.onerror = () => reject(new Error('MediaRecorder encountered an encoding error.'));
+  });
+
+  const durationMs = settings.durationSec * 1000;
+  recorder.start(250);
+  const startTime = performance.now();
+
+  await new Promise<void>((resolve, reject) => {
+    const tick = () => {
+      if (signal.aborted) {
+        recorder.stop();
+        reject(new DOMException('Export cancelled', 'AbortError'));
+        return;
+      }
+      const elapsed = performance.now() - startTime;
+      const progress = Math.min(1, elapsed / durationMs);
+
+      renderReelFrame({
+        ctx,
+        width,
+        height,
+        tileEngine,
+        plan,
+        settings,
+        progress,
+        elapsedSec: elapsed / 1000,
+        isDemo,
+        isExport: true,
+      });
+
+      onProgress({
+        phase: 'rendering',
+        progress: 10 + Math.round(progress * 85),
+        detail: `Recording ${chosen.ext.toUpperCase()} fallback (${Math.round(progress * 100)}%)…`,
+      });
+
+      if (progress >= 1) {
+        recorder.stop();
+        resolve();
+      } else {
+        requestAnimationFrame(tick);
+      }
+    };
+    requestAnimationFrame(tick);
+  });
+
+  const blob = await stopped;
+  stream.getTracks().forEach((t) => t.stop());
+
+  const fileName = `${makeBaseFileName(settings, isDemo)}.${chosen.ext}`;
+  triggerBlobDownload(blob, fileName);
+
+  onProgress({ phase: 'done', progress: 100, detail: `Saved ${fileName}` });
+
+  return {
+    format: params.format,
+    actualExtension: chosen.ext,
+    engine: 'mediarecorder-fallback',
+    fileName,
+    fileSizeBytes: blob.size,
+    usedWebmFallback: preferMp4 && chosen.ext === 'webm',
+  };
+}
+
+/** Fast looping Animated GIF export using gifenc inside a Web Worker */
+async function exportAnimatedGif(params: ExportJobParams): Promise<ExportResult> {
+  const { trips, settings, tileEngine, isDemo, signal, onProgress } = params;
+  const baseDims = ASPECT_RATIOS[settings.aspectRatio].dimensionsByTier['1080p'];
+
+  // Scale down cleanly to keep GIF file sizes snappy & shareable (~480–640px wide)
+  const targetMaxEdge = settings.resolution === '720p' ? 480 : 640;
+  const scale = Math.min(1, targetMaxEdge / Math.max(baseDims.width, baseDims.height));
+  const width = Math.max(240, ensureEven(Math.round(baseDims.width * scale)));
+  const height = Math.max(240, ensureEven(Math.round(baseDims.height * scale)));
+
+  const offscreen = document.createElement('canvas');
+  offscreen.width = width;
+  offscreen.height = height;
+  const ctx = offscreen.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Unable to initialize GIF canvas.');
+
+  const plan = buildTimelinePlan(trips, width, height, settings);
+  const style = MAP_STYLES[settings.mapStyle];
+
+  onProgress({
+    phase: 'preparing',
+    progress: 8,
+    detail: 'Caching map tiles for looping GIF…',
+  });
+  await tileEngine.prefetchViewport(
+    style,
+    width,
+    height,
+    getPrefetchCameras(plan, width, height, settings),
+    3500
+  );
+  if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError');
+
+  const worker = new Worker(new URL('../workers/gifEncoder.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+
+  const gifFps = 10;
+  const gifDurationSec = Math.min(10, Math.max(5, settings.durationSec * 0.45));
+  const totalFrames = Math.round(gifDurationSec * gifFps);
+  const delayMs = Math.round(1000 / gifFps);
+
+  try {
+    const donePromise = new Promise<Uint8Array>((resolve, reject) => {
+      worker.onmessage = (ev: MessageEvent<{ type: string; bytes?: Uint8Array; message?: string }>) => {
+        if (ev.data.type === 'DONE' && ev.data.bytes) {
+          resolve(ev.data.bytes);
+        } else if (ev.data.type === 'ERROR') {
+          reject(new Error(ev.data.message ?? 'GIF encoding error'));
+        }
+      };
+      worker.onerror = () => reject(new Error('GIF encoder worker failed.'));
+    });
+
+    worker.postMessage({ type: 'INIT', width, height });
+
+    for (let i = 0; i < totalFrames; i++) {
+      if (signal.aborted) {
+        throw new DOMException('Export cancelled', 'AbortError');
+      }
+      const progress = totalFrames > 1 ? i / (totalFrames - 1) : 1;
+      renderReelFrame({
+        ctx,
+        width,
+        height,
+        tileEngine,
+        plan,
+        settings,
+        progress,
+        elapsedSec: i / gifFps,
+        isDemo,
+        isExport: true,
+      });
+
+      const imageData = ctx.getImageData(0, 0, width, height);
+      worker.postMessage(
+        { type: 'FRAME', rgba: imageData.data, delayMs },
+        [imageData.data.buffer]
+      );
+
+      onProgress({
+        phase: 'rendering',
+        progress: 12 + Math.round((i / totalFrames) * 78),
+        detail: `Quantizing GIF frame ${i + 1} / ${totalFrames} (${width}×${height})…`,
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    onProgress({ phase: 'encoding', progress: 94, detail: 'Assembling GIF file…' });
+    worker.postMessage({ type: 'FINISH' });
+    const bytes = await donePromise;
+
+    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/gif' });
+    const fileName = `${makeBaseFileName(settings, isDemo)}.gif`;
+    triggerBlobDownload(blob, fileName);
+
+    onProgress({ phase: 'done', progress: 100, detail: `Saved ${fileName}` });
+
+    return {
+      format: 'gif',
+      actualExtension: 'gif',
+      engine: 'gif-worker',
+      fileName,
+      fileSizeBytes: blob.size,
+    };
+  } finally {
+    worker.terminate();
+  }
+}
+
+/** High-resolution static travel summary poster (.png / .jpg) */
+async function exportPoster(
+  params: ExportJobParams,
+  ext: 'png' | 'jpg'
+): Promise<ExportResult> {
+  const { trips, settings, tileEngine, isDemo, onProgress } = params;
+  const dims = ASPECT_RATIOS[settings.aspectRatio].dimensionsByTier[settings.resolution];
+  const width = ensureEven(dims.width);
+  const height = ensureEven(dims.height);
+
+  const offscreen = document.createElement('canvas');
+  offscreen.width = width;
+  offscreen.height = height;
+  const ctx = offscreen.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('Unable to initialize poster canvas.');
+
+  const plan = buildTimelinePlan(trips, width, height, settings);
+  const style = MAP_STYLES[settings.mapStyle];
+
+  onProgress({
+    phase: 'preparing',
+    progress: 35,
+    detail: `Loading high-res map tiles (${width}×${height})…`,
+  });
+  await tileEngine.prefetchViewport(style, width, height, [plan.overviewCamera], 4500);
+
+  onProgress({ phase: 'rendering', progress: 80, detail: `Rendering ${ext.toUpperCase()} poster…` });
+  renderReelFrame({
+    ctx,
+    width,
+    height,
+    tileEngine,
+    plan,
+    settings,
+    progress: 1,
+    elapsedSec: 0,
+    isDemo,
+    isExport: true,
+    isPoster: true,
+  });
+
+  const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    offscreen.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Failed to encode poster image.'))),
+      mime,
+      0.92
+    );
+  });
+
+  const fileName = `${makeBaseFileName(settings, isDemo)}-poster.${ext}`;
+  triggerBlobDownload(blob, fileName);
+
+  onProgress({ phase: 'done', progress: 100, detail: `Saved ${fileName}` });
+
+  return {
+    format: ext,
+    actualExtension: ext,
+    engine: 'canvas-poster',
+    fileName,
+    fileSizeBytes: blob.size,
+  };
+}
+
+/** Main entry point for every export format */
+export async function runExportJob(params: ExportJobParams): Promise<ExportResult> {
+  const { format, trips, settings, isDemo, onProgress } = params;
+
+  if (format === 'geojson') {
+    const content = buildGeoJson(trips, settings.selectedYear);
+    const blob = new Blob([content], { type: 'application/geo+json' });
+    const fileName = `${makeBaseFileName(settings, isDemo)}.geojson`;
+    triggerBlobDownload(blob, fileName);
+    onProgress({ phase: 'done', progress: 100, detail: `Saved ${fileName}` });
+    return { format, actualExtension: 'geojson', engine: 'gis', fileName, fileSizeBytes: blob.size };
+  }
+
+  if (format === 'gpx') {
+    const content = buildGpx(trips, settings.selectedYear);
+    const blob = new Blob([content], { type: 'application/gpx+xml' });
+    const fileName = `${makeBaseFileName(settings, isDemo)}.gpx`;
+    triggerBlobDownload(blob, fileName);
+    onProgress({ phase: 'done', progress: 100, detail: `Saved ${fileName}` });
+    return { format, actualExtension: 'gpx', engine: 'gis', fileName, fileSizeBytes: blob.size };
+  }
+
+  if (format === 'png' || format === 'jpg') {
+    return exportPoster(params, format);
+  }
+
+  if (format === 'gif') {
+    return exportAnimatedGif(params);
+  }
+
+  const dims = ASPECT_RATIOS[settings.aspectRatio].dimensionsByTier[settings.resolution];
+  const width = ensureEven(dims.width);
+  const height = ensureEven(dims.height);
+
+  // Try hardware-accelerated WebCodecs + mediabunny first
+  const mbResult = await exportWithMediabunny(params, width, height, format);
+  if (mbResult) return mbResult;
+
+  // Fallback gracefully to MediaRecorder
+  return exportWithMediaRecorder(params, width, height, format === 'mp4');
+}

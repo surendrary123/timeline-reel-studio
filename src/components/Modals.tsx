@@ -1,0 +1,202 @@
+import { useState } from 'react';
+import { ShieldCheck, Smartphone, X, CheckCircle2, Lock, Network } from 'lucide-react';
+
+interface ModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function PrivacyModal({ open, onClose }: ModalProps) {
+  if (!open) return null;
+  return (
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <ShieldCheck size={20} color="#4ade80" />
+            <h2 className="modal-title">Zero-Upload Privacy Architecture</h2>
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="privacy-badge-box">
+          <Lock size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>
+            <strong>Your Timeline.json never leaves your device.</strong> All JSON parsing,
+            privacy masking, map compositing, WebCodecs MP4 encoding, GIF generation, and poster
+            rendering happen 100% locally in your browser&apos;s RAM.
+          </div>
+        </div>
+
+        <div className="modal-step">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+            <Network size={14} color="#38bdf8" />
+            <strong>How to verify zero uploads yourself (10 seconds):</strong>
+          </div>
+          <ol style={{ margin: 0, paddingLeft: 18 }}>
+            <li>
+              Open browser DevTools (<code>F12</code> or <code>Cmd+Opt+I</code>).
+            </li>
+            <li>
+              Select the <strong>Network</strong> tab and click the <strong>Fetch/XHR</strong>{' '}
+              filter.
+            </li>
+            <li>
+              Drop your <code>Timeline.json</code> file into the studio.
+            </li>
+            <li>
+              Confirm there are <strong>zero POST/PUT requests</strong> — the only outbound
+              requests are read-only <code>GET</code> image tiles for the map background.
+            </li>
+          </ol>
+        </div>
+
+        <div className="modal-step">
+          <strong>Strict Browser Protections:</strong>
+          <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+            <li>
+              <strong>Zero local persistence:</strong> Coordinates are never written to{' '}
+              <code>localStorage</code>, <code>sessionStorage</code>, <code>IndexedDB</code>, or
+              cookies, and are wiped on Reset or tab close.
+            </li>
+            <li>
+              <strong>Content Security Policy (CSP):</strong> HTTP headers restrict outbound
+              connections strictly to this app&apos;s origin, read-only map tile servers, and (if
+              configured) the single cookieless analytics endpoint.
+            </li>
+            <li>
+              <strong>Built-in Home Privacy Mask:</strong> Clip routes within 1–5 km of your
+              chosen or auto-detected home point before exporting.
+            </li>
+          </ul>
+        </div>
+
+        <div className="modal-step">
+          <strong>Transparent Anonymous Usage Analytics:</strong>
+          <p style={{ margin: '6px 0 0' }}>
+            We only count anonymous page visits and export format counts (by hour/day) with no
+            cookies or personal identifiers. Your <code>Timeline.json</code> file is never
+            uploaded or logged.
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button className="btn btn-primary" onClick={onClose}>
+            <CheckCircle2 size={14} /> Got it
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ExportGuideModal({ open, onClose }: ModalProps) {
+  const [osTab, setOsTab] = useState<'android' | 'ios' | 'takeout'>('android');
+  if (!open) return null;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Smartphone size={20} color="#00f5d4" />
+            <h2 className="modal-title">How to get your Timeline.json</h2>
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="grid-3">
+          <button
+            className={`option-tile ${osTab === 'android' ? 'active' : ''}`}
+            onClick={() => setOsTab('android')}
+          >
+            Android
+          </button>
+          <button
+            className={`option-tile ${osTab === 'ios' ? 'active' : ''}`}
+            onClick={() => setOsTab('ios')}
+          >
+            iPhone / iOS
+          </button>
+          <button
+            className={`option-tile ${osTab === 'takeout' ? 'active' : ''}`}
+            onClick={() => setOsTab('takeout')}
+          >
+            Legacy Takeout
+          </button>
+        </div>
+
+        {osTab === 'android' && (
+          <div className="modal-step">
+            <strong>Android (On-Device Google Maps Timeline)</strong>
+            <ol style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+              <li>Open your phone&apos;s <strong>Settings</strong> app.</li>
+              <li>
+                Tap <strong>Location → Location Services → Timeline</strong>.
+              </li>
+              <li>
+                Tap <strong>Export Timeline data</strong>.
+              </li>
+              <li>
+                Save the generated <code>Timeline.json</code> file (or AirDrop / Quick Share it to
+                your computer).
+              </li>
+              <li>Drop it straight into Timeline Reel Studio — no unzipping needed!</li>
+            </ol>
+          </div>
+        )}
+
+        {osTab === 'ios' && (
+          <div className="modal-step">
+            <strong>iPhone / iOS (Google Maps App)</strong>
+            <ol style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+              <li>Open <strong>Google Maps</strong>.</li>
+              <li>Tap your <strong>Profile picture</strong> (top right).</li>
+              <li>
+                Tap <strong>Your Timeline → More (⋮) → Location &amp; privacy settings</strong>.
+              </li>
+              <li>
+                Scroll to <strong>Export Timeline data</strong> and save <code>Timeline.json</code>{' '}
+                to Files or iCloud Drive.
+              </li>
+              <li>Select the file in Timeline Reel Studio to render locally.</li>
+            </ol>
+          </div>
+        )}
+
+        {osTab === 'takeout' && (
+          <div className="modal-step">
+            <strong>Older Google Takeout Exports</strong>
+            <p style={{ margin: '6px 0 0' }}>
+              If you previously downloaded an archive from <code>takeout.google.com</code>, unzip it
+              and load either:
+            </p>
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+              <li>
+                Any yearly/monthly file containing <code>timelineObjects</code> (e.g.{' '}
+                <code>2024_AUGUST.json</code>)
+              </li>
+              <li>
+                Or <code>Records.json</code> / <code>Location History.json</code> (raw{' '}
+                <code>locations</code> array)
+              </li>
+            </ul>
+            <p style={{ margin: '8px 0 0', color: '#94a3b8' }}>
+              All three Google schemas are auto-detected inside our local Web Worker parser.
+            </p>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button className="btn btn-primary" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

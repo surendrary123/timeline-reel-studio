@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+*.tsbuildinfo
+
+# Local environment overrides
+.env
+.env.local
+.env.*.local
+
+# Logs & OS noise
+*.log
+.DS_Store
+Thumbs.db
+
+# Sample user data — never commit personal Timeline files!
+Timeline.json
+Records.json
+Location History.json
+*.geojson
+*.gpx
+*.mp4
+*.webm
+*.gif
