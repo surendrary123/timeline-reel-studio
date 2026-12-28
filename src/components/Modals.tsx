@@ -88,6 +88,11 @@ export function PrivacyModal({ open, onClose }: ModalProps) {
               right inside every photo card.
             </li>
             <li>
+              <strong>Your Own Local Trip Photos:</strong> Click <strong>+ Photo</strong> on any
+              trip inside the <strong>Trips</strong> tab to show your personal photo near the dot —
+              kept 100% in browser RAM, never uploaded, with zero third-party copyright.
+            </li>
+            <li>
               <strong>Privacy for Landmarks:</strong> Disabled by default for personal files. When
               enabled, coordinates are rounded to ~11 km (<code>0.1°</code>) and points inside your
               Home Privacy Mask are never queried.

@@ -78,11 +78,71 @@ const DEMO_LANDMARK_TITLES: Record<string, string> = {
  */
 export class LandmarkService {
   private cache = new Map<string, LandmarkCardData | null>();
+  private userCards = new Map<string, LandmarkCardData>();
   private inFlight = new Map<string, Promise<LandmarkCardData | null>>();
   private onUpdate?: () => void;
 
   constructor(onUpdate?: () => void) {
     this.onUpdate = onUpdate;
+  }
+
+  /**
+   * Attach a user's own local photo directly to a trip (100% RAM-only, never uploaded,
+   * takes priority over Wikimedia lookups so ordinary personal travel memories shine).
+   */
+  public setUserPhoto(trip: Trip, file: File): Promise<LandmarkCardData | null> {
+    return new Promise((resolve) => {
+      const existing = this.userCards.get(trip.id);
+      if (existing && existing.imageUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(existing.imageUrl);
+      }
+
+      const blobUrl = URL.createObjectURL(file);
+      const img = new Image();
+      const card: LandmarkCardData = {
+        key: `user:${trip.id}`,
+        title: trip.label ?? file.name.replace(/\.[^.]+$/, '').slice(0, 32),
+        description: new Date(trip.startTime).toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        }),
+        imageUrl: blobUrl,
+        img,
+        status: 'loading',
+        artist: 'Your Local Photo',
+        license: 'Private RAM',
+        isUserPhoto: true,
+      };
+
+      this.userCards.set(trip.id, card);
+
+      img.onload = () => {
+        card.status = 'loaded';
+        this.onUpdate?.();
+        resolve(card);
+      };
+      img.onerror = () => {
+        card.status = 'error';
+        URL.revokeObjectURL(blobUrl);
+        this.userCards.delete(trip.id);
+        resolve(null);
+      };
+      img.src = blobUrl;
+    });
+  }
+
+  public removeUserPhoto(tripId: string): void {
+    const existing = this.userCards.get(tripId);
+    if (existing && existing.imageUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(existing.imageUrl);
+    }
+    this.userCards.delete(tripId);
+    this.onUpdate?.();
+  }
+
+  public hasUserPhoto(tripId: string): boolean {
+    return this.userCards.has(tripId);
   }
 
   public getKeyForTrip(trip: Trip): string {
@@ -98,6 +158,8 @@ export class LandmarkService {
   }
 
   public getCached(trip: Trip): LandmarkCardData | null {
+    const userCard = this.userCards.get(trip.id);
+    if (userCard && userCard.status === 'loaded') return userCard;
     return this.cache.get(this.getKeyForTrip(trip)) ?? null;
   }
 
@@ -173,7 +235,11 @@ export class LandmarkService {
         const anchor = trip.points[trip.points.length - 1] ?? trip.points[0];
         const rLat = Math.round(anchor.lat * 10) / 10;
         const rLng = Math.round(anchor.lng * 10) / 10;
-        candidates = await this.fetchByGeo(rLat, rLng);
+        candidates = await this.fetchByGeo(rLat, rLng, 10000);
+        // If no famous landmark found within 10 km, widen to 20 km for an ordinary nearby town/place photo
+        if (candidates.length === 0) {
+          candidates = await this.fetchByGeo(rLat, rLng, 20000);
+        }
       }
 
       if (candidates.length === 0) {
@@ -250,11 +316,11 @@ export class LandmarkService {
     return pages.filter((p) => p.thumbnail?.source && p.pageimage);
   }
 
-  private async fetchByGeo(lat: number, lng: number): Promise<WikiPage[]> {
+  private async fetchByGeo(lat: number, lng: number, radiusMeters = 10000): Promise<WikiPage[]> {
     const url =
       `https://en.wikipedia.org/w/api.php?action=query` +
       `&generator=geosearch&ggscoord=${lat}|${lng}` +
-      `&ggsradius=10000&ggslimit=16` +
+      `&ggsradius=${radiusMeters}&ggslimit=16` +
       `&prop=pageimages|description|info` +
       `&piprop=thumbnail|name&pithumbsize=320&format=json&origin=*`;
     const res = await fetch(url, { referrerPolicy: 'no-referrer' });
@@ -309,14 +375,24 @@ export class LandmarkService {
   }
 
   public getLoadedCount(): number {
-    let n = 0;
+    let n = this.userCards.size;
     for (const v of this.cache.values()) {
       if (v && v.status === 'loaded') n++;
     }
     return n;
   }
 
+  public getUserPhotoCount(): number {
+    return this.userCards.size;
+  }
+
   public clear(): void {
+    for (const card of this.userCards.values()) {
+      if (card.imageUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(card.imageUrl);
+      }
+    }
+    this.userCards.clear();
     this.cache.clear();
     this.inFlight.clear();
   }

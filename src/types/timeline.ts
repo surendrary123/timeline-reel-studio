@@ -151,6 +151,7 @@ export interface LandmarkCardData {
   artist: string;
   license: string;
   licenseUrl?: string;
+  isUserPhoto?: boolean;
 }
 
 export interface ReelSettings {

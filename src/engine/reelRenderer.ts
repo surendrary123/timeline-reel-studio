@@ -1023,8 +1023,10 @@ function drawLandmarkCard(
     ctx.fillText(card.description, textX, cardY + imgH + scale * 32, maxTextW);
   }
 
-  // Mandatory CC / Public Domain photo credit
-  const creditText = `© ${card.artist} · ${card.license}`;
+  // Mandatory CC / Public Domain photo credit (or private local indicator)
+  const creditText = card.isUserPhoto
+    ? `${card.artist} · ${card.license}`
+    : `© ${card.artist} · ${card.license}`;
   ctx.fillStyle = creditColor;
   ctx.font = `600 ${Math.round(scale * 10.5)}px system-ui, -apple-system, sans-serif`;
   ctx.fillText(creditText, textX, cardY + imgH + scale * 52, maxTextW);
@@ -1163,10 +1165,11 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
       drawLeadingMarker(ctx, headScreen.sx, headScreen.sy, entry.color, scale, elapsedSec, entry.trip.activity);
     }
 
-    // Queue copyright-cleared Landmark Photo Card near active route dot
-    if (isActive && headScreen && settings.showLandmarks && landmarkService && !isPoster) {
+    // Queue user's local photo OR copyright-cleared Wikimedia Landmark Photo Card near active route dot
+    if (isActive && headScreen && landmarkService && !isPoster) {
       const card = landmarkService.getCached(entry.trip);
-      if (card && card.status === 'loaded') {
+      const allowed = card && card.status === 'loaded' && (card.isUserPhoto || settings.showLandmarks);
+      if (allowed && card) {
         // Smooth fade in during first 15%, hold, smooth fade out in last 14%
         const fadeIn = Math.min(1, state.activeTripProgress / 0.16);
         const fadeOut = Math.min(1, (1 - state.activeTripProgress) / 0.14);

@@ -131,6 +131,8 @@ export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const tripPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingPhotoTripRef = useRef<typeof activeTrips[number] | null>(null);
   const tileRedrawFlagRef = useRef(false);
   const [landmarksLoadedCount, setLandmarksLoadedCount] = useState(0);
 
@@ -812,6 +814,26 @@ export function App() {
                 </div>
 
                 <div className="section-card">
+                  <div className="section-title">Place &amp; Landmark Photos</div>
+                  <label className="toggle-row">
+                    <span>Highlight Famous Places (Free CC)</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showLandmarks}
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, showLandmarks: e.target.checked }))
+                      }
+                    />
+                  </label>
+                  <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                    {settings.showLandmarks
+                      ? `${landmarkService.getLoadedCount()} photo(s) ready (Public Domain / CC via Wikimedia, with author credit). `
+                      : 'Optional & free ($0). Off by default on personal files — turn on to look up nearby landmarks using rounded ~11 km coordinates (Home Mask skipped).'}
+                    {!settings.showLandmarks && ' You can also attach your own local trip photos privately in the Trips tab.'}
+                  </div>
+                </div>
+
+                <div className="section-card">
                   <div className="section-title">Filters</div>
 
                   <div className="field-group">
@@ -1271,39 +1293,88 @@ export function App() {
                     No trips left after your filters / Home Privacy Mask.
                   </div>
                 ) : (
-                  <div className="trip-list">
-                    {maskedOutput.trips.map((trip, i) => {
-                      const excluded = excludedTripIds.has(trip.id);
-                      const color =
-                        settings.colorMode === 'transport-mode'
-                          ? TRANSPORT_MODE_COLORS[trip.activity]
-                          : settings.colorMode === 'gradient'
-                            ? settings.gradientStart
-                            : getTripColor(settings.palette, trip.colorIndex);
-                      return (
-                        <label
-                          key={trip.id}
-                          className={`trip-item ${excluded ? 'excluded' : ''}`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={!excluded}
-                            onChange={() => toggleTrip(trip.id)}
-                          />
-                          <span className="trip-swatch" style={{ backgroundColor: color }} />
-                          <div className="trip-info">
-                            <div className="trip-title">
-                              {trip.label ?? `Trip ${i + 1} · ${TRANSPORT_MODE_LABELS[trip.activity]}`}
+                  <>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                      Attach your own local photo to any trip (100% private RAM, never uploaded) to
+                      display it near the dot instead of a Wikimedia landmark card.
+                    </div>
+                    <input
+                      ref={tripPhotoInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden-input"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        const targetTrip = pendingPhotoTripRef.current;
+                        if (file && targetTrip) {
+                          void landmarkService.setUserPhoto(targetTrip, file);
+                        }
+                        if (tripPhotoInputRef.current) tripPhotoInputRef.current.value = '';
+                      }}
+                    />
+                    <div className="trip-list">
+                      {maskedOutput.trips.map((trip, i) => {
+                        const excluded = excludedTripIds.has(trip.id);
+                        const hasCustomPhoto = landmarkService.hasUserPhoto(trip.id);
+                        const color =
+                          settings.colorMode === 'transport-mode'
+                            ? TRANSPORT_MODE_COLORS[trip.activity]
+                            : settings.colorMode === 'gradient'
+                              ? settings.gradientStart
+                              : getTripColor(settings.palette, trip.colorIndex);
+                        return (
+                          <div
+                            key={trip.id}
+                            className={`trip-item ${excluded ? 'excluded' : ''}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={!excluded}
+                              onChange={() => toggleTrip(trip.id)}
+                              aria-label={`Include ${trip.label ?? `Trip ${i + 1}`}`}
+                            />
+                            <span className="trip-swatch" style={{ backgroundColor: color }} />
+                            <div
+                              className="trip-info"
+                              onClick={() => toggleTrip(trip.id)}
+                              style={{ cursor: 'pointer' }}
+                            >
+                              <div className="trip-title">
+                                {trip.label ?? `Trip ${i + 1} · ${TRANSPORT_MODE_LABELS[trip.activity]}`}
+                              </div>
+                              <div className="trip-sub">
+                                {formatMonthDay(trip.startTime)} · {formatKm(trip.distanceKm)} km ·{' '}
+                                {trip.activity}
+                              </div>
                             </div>
-                            <div className="trip-sub">
-                              {formatMonthDay(trip.startTime)} · {formatKm(trip.distanceKm)} km ·{' '}
-                              {trip.activity}
-                            </div>
+                            {hasCustomPhoto ? (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                title="Remove your local photo"
+                                onClick={() => landmarkService.removeUserPhoto(trip.id)}
+                              >
+                                <X size={12} />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ padding: '4px 7px', fontSize: 10 }}
+                                title="Attach your own local photo to this trip"
+                                onClick={() => {
+                                  pendingPhotoTripRef.current = trip;
+                                  tripPhotoInputRef.current?.click();
+                                }}
+                              >
+                                <ImageIcon size={11} /> Photo
+                              </button>
+                            )}
                           </div>
-                        </label>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  </>
                 )}
               </div>
             )}
