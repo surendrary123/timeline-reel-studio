@@ -15,7 +15,7 @@ export const MAP_STYLES: Record<MapStyleId, MapStyleConfig> = {
     tileUrlTemplate:
       'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
     overlayUrlTemplate:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors',
     maxZoom: 16,
     backgroundColor: '#12151c',
@@ -26,14 +26,16 @@ export const MAP_STYLES: Record<MapStyleId, MapStyleConfig> = {
   satellite: {
     id: 'satellite',
     name: 'Satellite Cinematic',
-    description: 'Esri World Imagery aerial view — natural terrain with no political border lines',
+    description: 'Esri World Imagery aerial view with crisp place labels overlay',
     tileUrlTemplate:
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    overlayUrlTemplate:
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles © Esri — Maxar, Earthstar Geographics, GIS User Community',
-    maxZoom: 17,
+    maxZoom: 16,
     backgroundColor: '#07131d',
     gridColor: 'rgba(255, 255, 255, 0.05)',
-    vignetteAlpha: 0.34,
+    vignetteAlpha: 0.28,
     isDark: true,
   },
   voyager: {

@@ -7,7 +7,6 @@ import {
   EyeOff,
   FileJson,
   Film,
-  Github,
   HelpCircle,
   Image as ImageIcon,
   ListChecks,
@@ -76,7 +75,7 @@ const DEFAULT_SETTINGS: ReelSettings = {
   dateFrom: '',
   dateTo: '',
   minDistanceKm: 1,
-  durationSec: 28,
+  durationSec: 45,
   fps: 30,
   resolution: '1080p',
   aspectRatio: '9:16',
@@ -502,7 +501,7 @@ export function App() {
         smartMinKm = Math.max(2, Math.min(100, Math.round(sortedDists[targetIdx])));
       }
       const shownCount = yearTrips.filter((t) => t.distanceKm >= smartMinKm).length;
-      const smartDuration = Math.min(90, Math.max(28, Math.round(shownCount * 2.8)));
+      const smartDuration = Math.min(180, Math.max(40, Math.round(shownCount * 4.5)));
 
       setSettings((prev) => ({
         ...prev,
@@ -908,16 +907,6 @@ export function App() {
           <span className="trust-pill" title="All processing runs in local browser RAM">
             <ShieldCheck size={13} /> 100% Local · Zero Uploads
           </span>
-          <a
-            href="https://github.com/surendrary123/timeline-reel-studio"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-sm"
-            style={{ textDecoration: 'none' }}
-            title="View open-source code on GitHub"
-          >
-            <Github size={13} /> GitHub
-          </a>
           <button className="btn btn-sm" onClick={() => setShowGuideModal(true)}>
             <HelpCircle size={13} /> Export Guide
           </button>
@@ -989,6 +978,33 @@ export function App() {
                 <div className="pick-banner">
                   Click anywhere on the map to place your Home Privacy Mask
                 </div>
+              )}
+              {!isDemo && !settings.showLandmarks && !isPickingHome && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettings((p) => ({ ...p, showLandmarks: true }));
+                    showToast('Loading village, town & city names + free CC photos…', 'info');
+                  }}
+                  style={{
+                    position: 'absolute',
+                    top: 10,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    zIndex: 6,
+                    padding: '6px 12px',
+                    borderRadius: 999,
+                    border: '1px solid rgba(0, 245, 212, 0.55)',
+                    background: 'rgba(6, 12, 22, 0.88)',
+                    color: '#00f5d4',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  + Show Village, Town &amp; City Names
+                </button>
               )}
               <canvas
                 ref={canvasRef}
@@ -1174,7 +1190,9 @@ export function App() {
                       }
                     />
                     <div className="field-group">
-                      <span className="field-label">Quick destination presets</span>
+                      <span className="field-label">
+                        Popular shortcuts (or search ANY village, town, or city worldwide above)
+                      </span>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                         {POPULAR_CITIES.slice(0, 10).map((c) => (
                           <button
@@ -1638,7 +1656,7 @@ export function App() {
                   <div className="field-group">
                     <div className="field-row">
                       <label className="field-label" htmlFor="duration-slider">
-                        Animation Duration
+                        Animation Duration (Path Speed)
                       </label>
                       <span className="field-value">
                         {settings.durationSec}s (≈{' '}
@@ -1652,7 +1670,7 @@ export function App() {
                       id="duration-slider"
                       type="range"
                       min={10}
-                      max={120}
+                      max={180}
                       step={2}
                       value={settings.durationSec}
                       className="range-input"
@@ -1660,6 +1678,39 @@ export function App() {
                         setSettings((p) => ({ ...p, durationSec: Number(e.target.value) }))
                       }
                     />
+                    <div className="grid-3">
+                      <button
+                        type="button"
+                        className={`option-tile ${settings.durationSec >= 70 ? 'active' : ''}`}
+                        onClick={() =>
+                          setSettings((p) => ({
+                            ...p,
+                            durationSec: Math.min(180, Math.max(75, activeTrips.length * 6)),
+                          }))
+                        }
+                      >
+                        Slow
+                      </button>
+                      <button
+                        type="button"
+                        className={`option-tile ${settings.durationSec >= 36 && settings.durationSec < 70 ? 'active' : ''}`}
+                        onClick={() =>
+                          setSettings((p) => ({
+                            ...p,
+                            durationSec: Math.min(120, Math.max(45, activeTrips.length * 4)),
+                          }))
+                        }
+                      >
+                        Normal
+                      </button>
+                      <button
+                        type="button"
+                        className={`option-tile ${settings.durationSec < 36 ? 'active' : ''}`}
+                        onClick={() => setSettings((p) => ({ ...p, durationSec: 28 }))}
+                      >
+                        Fast
+                      </button>
+                    </div>
                   </div>
 
                   <div className="field-group">

@@ -157,15 +157,15 @@ export function buildTimelinePlan(
     }
   }
 
-  const padX = Math.max((overviewBounds.maxX - overviewBounds.minX) * 0.06, 0.0008);
-  const padY = Math.max((overviewBounds.maxY - overviewBounds.minY) * 0.06, 0.0008);
+  const padX = Math.max((overviewBounds.maxX - overviewBounds.minX) * 0.04, 0.0005);
+  const padY = Math.max((overviewBounds.maxY - overviewBounds.minY) * 0.04, 0.0005);
   const paddedBounds = {
     minX: overviewBounds.minX - padX,
     maxX: overviewBounds.maxX + padX,
     minY: overviewBounds.minY - padY,
     maxY: overviewBounds.maxY + padY,
   };
-  const overviewCamera = fitBoundsToCamera(paddedBounds, safeW, safeH, 3.8, 14.0);
+  const overviewCamera = fitBoundsToCamera(paddedBounds, safeW, safeH, 4.2, 15.0);
 
   // Reserve ~2.5s at end for zoom-out + optional stats outro card
   const outroDurSec = settings.showOutroCard ? 3.2 : 2.3;
@@ -259,9 +259,9 @@ function getTripFocusCamera(
   const safeW = Math.max(200, width - safe.left - safe.right);
   const safeH = Math.max(200, height - safe.top - safe.bottom);
   const bounds = computeWorldBounds(trip.points);
-  // Crisp closer zoom framing so roads, coastlines, and local towns remain super clear
-  const padX = Math.max((bounds.maxX - bounds.minX) * 0.1, 0.0005);
-  const padY = Math.max((bounds.maxY - bounds.minY) * 0.1, 0.0005);
+  // Extra close, crisp zoom so villages, towns, and local roads fill the frame clearly
+  const padX = Math.max((bounds.maxX - bounds.minX) * 0.06, 0.00035);
+  const padY = Math.max((bounds.maxY - bounds.minY) * 0.06, 0.00035);
   const cam = fitBoundsToCamera(
     {
       minX: bounds.minX - padX,
@@ -271,10 +271,10 @@ function getTripFocusCamera(
     },
     safeW,
     safeH,
-    5.0,
-    14.5
+    5.5,
+    15.5
   );
-  return { ...cam, zoom: Math.min(14.5, cam.zoom + 0.35) };
+  return { ...cam, zoom: Math.min(15.5, cam.zoom + 0.85) };
 }
 
 export function evaluateFrameState(
@@ -773,13 +773,13 @@ function drawHud(
 
   ctx.save();
 
-  // --- TOP-LEFT: Year Title Pill ---
-  const titleFontSize = Math.round(scale * (isVertical ? 54 : 46));
-  const eyebrowSize = Math.round(scale * (isVertical ? 19 : 16));
+  // --- TOP-LEFT: Year Title Pill (Bold & Easy to Read) ---
+  const titleFontSize = Math.round(scale * (isVertical ? 68 : 54));
+  const eyebrowSize = Math.round(scale * (isVertical ? 24 : 19));
   ctx.font = `800 ${titleFontSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
   const yearText = String(settings.selectedYear);
 
-  ctx.font = `700 ${eyebrowSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
+  ctx.font = `800 ${eyebrowSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
   const trimmedCustom = settings.customTitle.trim();
   const eyebrowText = trimmedCustom
     ? trimmedCustom.toUpperCase().slice(0, 32)
@@ -787,122 +787,122 @@ function drawHud(
       ? 'DEMO · FICTIONAL ROUTE'
       : 'TIMELINE REEL';
   const eyebrowW = ctx.measureText(eyebrowText).width;
-  const headerCardW = Math.max(scale * 220, eyebrowW + scale * 48);
-  const headerCardH = scale * (isVertical ? 104 : 88);
+  const headerCardW = Math.max(scale * (isVertical ? 260 : 240), eyebrowW + scale * 58);
+  const headerCardH = scale * (isVertical ? 126 : 104);
 
-  roundRectPath(ctx, padX, topY, headerCardW, headerCardH, scale * 22);
+  roundRectPath(ctx, padX, topY, headerCardW, headerCardH, scale * 24);
   ctx.fillStyle = cardBg;
   ctx.fill();
   ctx.strokeStyle = cardBorder;
-  ctx.lineWidth = Math.max(1, scale * 1.6);
+  ctx.lineWidth = Math.max(1.5, scale * 2);
   ctx.stroke();
 
   // Accent bar
-  roundRectPath(ctx, padX + scale * 16, topY + scale * 18, scale * 6, headerCardH - scale * 36, scale * 4);
+  roundRectPath(ctx, padX + scale * 18, topY + scale * 20, scale * 7, headerCardH - scale * 40, scale * 4);
   ctx.fillStyle = accentColor;
   ctx.fill();
 
   ctx.fillStyle = accentColor;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.font = `700 ${eyebrowSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
-  ctx.fillText(eyebrowText, padX + scale * 34, topY + scale * 18);
+  ctx.font = `800 ${eyebrowSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
+  ctx.fillText(eyebrowText, padX + scale * 38, topY + scale * 20);
 
   ctx.fillStyle = textPrimary;
   ctx.font = `800 ${titleFontSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
-  ctx.fillText(yearText, padX + scale * 34, topY + scale * (isVertical ? 40 : 34));
+  ctx.fillText(yearText, padX + scale * 38, topY + scale * (isVertical ? 48 : 42));
 
-  // --- TOP-RIGHT: Travel Mode Vector Icon + Label Pill (shown on ALL aspect ratios incl. 9:16!) ---
+  // --- TOP-RIGHT: Travel Mode Vector Icon + Label Pill (Large, crisp on ALL aspect ratios!) ---
   {
     const modeLabel = state.inZoomOut
       ? 'ALL TRIPS'
       : TRANSPORT_MODE_LABELS[state.activeActivity].toUpperCase();
-    const pillFontSize = Math.round(scale * (isVertical ? 19 : 16));
+    const pillFontSize = Math.round(scale * (isVertical ? 28 : 22));
     ctx.font = `800 ${pillFontSize}px system-ui, -apple-system, sans-serif`;
     const mw = ctx.measureText(modeLabel).width;
-    const iconBox = scale * (isVertical ? 30 : 24);
-    const pillW = mw + iconBox + scale * (isVertical ? 40 : 34);
-    const pillH = scale * (isVertical ? 54 : 44);
+    const iconBox = scale * (isVertical ? 40 : 32);
+    const pillW = mw + iconBox + scale * (isVertical ? 50 : 42);
+    const pillH = scale * (isVertical ? 70 : 56);
     const pillX = width - padX - pillW;
     const pillY = topY + (isVertical ? (headerCardH - pillH) / 2 : 0);
 
     roundRectPath(ctx, pillX, pillY, pillW, pillH, pillH / 2);
     ctx.fillStyle = cardBg;
     ctx.fill();
-    ctx.strokeStyle = cardBorder;
-    ctx.lineWidth = Math.max(1, scale * 1.6);
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = Math.max(1.5, scale * 2);
     ctx.stroke();
 
     drawModeIcon(
       ctx,
       state.inZoomOut ? 'TRIP' : state.activeActivity,
-      pillX + scale * (isVertical ? 28 : 24),
+      pillX + scale * (isVertical ? 36 : 30),
       pillY + pillH / 2,
-      scale * (isVertical ? 12 : 10),
+      scale * (isVertical ? 16 : 13),
       accentColor
     );
 
     ctx.textAlign = 'left';
     ctx.fillStyle = textPrimary;
     ctx.textBaseline = 'middle';
-    ctx.fillText(modeLabel, pillX + iconBox + scale * (isVertical ? 22 : 18), pillY + pillH / 2 + 0.5);
+    ctx.fillText(modeLabel, pillX + iconBox + scale * (isVertical ? 28 : 24), pillY + pillH / 2 + 0.5);
   }
 
-  // --- BOTTOM-LEFT HUD: Live Odometer, Route/Place Name, Date, Trip Counter & Progress ---
-  const hudW = Math.min(width - padX * 2 - (isVertical ? width * 0.12 : 0), scale * (isVertical ? 560 : 510));
+  // --- BOTTOM-LEFT HUD: Large, Clear Odometer, Route/Village Name, Date & Trip Counter ---
+  const hudW = Math.min(width - padX * 2 - (isVertical ? width * 0.08 : 0), scale * (isVertical ? 690 : 620));
   const hasPlaceLine = Boolean(activePlaceText && !state.inZoomOut);
-  const hudH = scale * (isVertical ? (hasPlaceLine ? 176 : 148) : hasPlaceLine ? 150 : 124);
-  const hudY = bottomAnchorY - hudH - scale * 36;
+  const hudH = scale * (isVertical ? (hasPlaceLine ? 216 : 182) : hasPlaceLine ? 182 : 152);
+  const hudY = bottomAnchorY - hudH - scale * 38;
 
-  roundRectPath(ctx, padX, hudY, hudW, hudH, scale * 24);
+  roundRectPath(ctx, padX, hudY, hudW, hudH, scale * 28);
   ctx.fillStyle = cardBg;
   ctx.fill();
   ctx.strokeStyle = cardBorder;
-  ctx.lineWidth = Math.max(1, scale * 1.6);
+  ctx.lineWidth = Math.max(1.5, scale * 2);
   ctx.stroke();
 
-  const innerX = padX + scale * 26;
+  const innerX = padX + scale * 30;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
 
   let contentOffsetY = 0;
   if (hasPlaceLine && activePlaceText) {
     ctx.fillStyle = accentColor;
-    ctx.font = `800 ${Math.round(scale * (isVertical ? 20 : 17))}px system-ui, -apple-system, sans-serif`;
-    ctx.fillText(activePlaceText.toUpperCase(), innerX, hudY + scale * 16, hudW - scale * 52);
-    contentOffsetY = scale * (isVertical ? 28 : 25);
+    ctx.font = `800 ${Math.round(scale * (isVertical ? 28 : 23))}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(activePlaceText.toUpperCase(), innerX, hudY + scale * 18, hudW - scale * 60);
+    contentOffsetY = scale * (isVertical ? 36 : 31);
   }
 
   // Odometer label
   ctx.fillStyle = textMuted;
-  ctx.font = `700 ${Math.round(scale * 16)}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText('TOTAL DISTANCE', innerX, hudY + scale * 18 + contentOffsetY);
+  ctx.font = `700 ${Math.round(scale * (isVertical ? 20 : 18))}px system-ui, -apple-system, sans-serif`;
+  ctx.fillText('TOTAL DISTANCE', innerX, hudY + scale * 20 + contentOffsetY);
 
-  // Live odometer number
+  // Live odometer number (big & punchy!)
   const kmText = formatKm(state.cumulativeKm);
   ctx.fillStyle = textPrimary;
-  ctx.font = `800 ${Math.round(scale * (isVertical ? 56 : 46))}px ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, monospace`;
-  ctx.fillText(kmText, innerX, hudY + scale * (isVertical ? 40 : 36) + contentOffsetY);
+  ctx.font = `800 ${Math.round(scale * (isVertical ? 76 : 62))}px ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, monospace`;
+  ctx.fillText(kmText, innerX, hudY + scale * (isVertical ? 46 : 42) + contentOffsetY);
   const numW = ctx.measureText(kmText).width;
   ctx.fillStyle = accentColor;
-  ctx.font = `800 ${Math.round(scale * (isVertical ? 28 : 24))}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText('KM', innerX + numW + scale * 10, hudY + scale * (isVertical ? 62 : 52) + contentOffsetY);
+  ctx.font = `800 ${Math.round(scale * (isVertical ? 36 : 30))}px system-ui, -apple-system, sans-serif`;
+  ctx.fillText('KM', innerX + numW + scale * 12, hudY + scale * (isVertical ? 76 : 64) + contentOffsetY);
 
   // Right column inside HUD: Date & Trip Counter
-  const rightColX = padX + hudW - scale * 26;
+  const rightColX = padX + hudW - scale * 30;
   ctx.textAlign = 'right';
   ctx.fillStyle = textPrimary;
-  ctx.font = `700 ${Math.round(scale * (isVertical ? 24 : 21))}px system-ui, -apple-system, sans-serif`;
+  ctx.font = `800 ${Math.round(scale * (isVertical ? 30 : 25))}px system-ui, -apple-system, sans-serif`;
   ctx.fillText(
     state.inZoomOut ? 'ALL TRIPS' : formatMonthDay(state.currentDateMs),
     rightColX,
-    hudY + scale * 24 + contentOffsetY
+    hudY + scale * 28 + contentOffsetY
   );
 
   ctx.fillStyle = textMuted;
-  ctx.font = `700 ${Math.round(scale * 18)}px ui-monospace, SFMono-Regular, Consolas, monospace`;
+  ctx.font = `700 ${Math.round(scale * (isVertical ? 24 : 20))}px ui-monospace, SFMono-Regular, Consolas, monospace`;
   const tripCounter = `${String(state.currentTripNumber).padStart(2, '0')} / ${String(plan.entries.length).padStart(2, '0')} TRIPS`;
-  ctx.fillText(tripCounter, rightColX, hudY + scale * (isVertical ? 60 : 54) + contentOffsetY);
+  ctx.fillText(tripCounter, rightColX, hudY + scale * (isVertical ? 72 : 62) + contentOffsetY);
 
   // Sleek neon progress bar inside HUD
   const barX = innerX;
@@ -1352,9 +1352,9 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
         : [];
     if (localStops.length > 0) {
       const placedBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
-      const stopFontSize = Math.round(scale * (isPoster ? 13 : 14));
+      const stopFontSize = Math.round(scale * (isPoster ? 18 : 22));
       ctx.save();
-      ctx.font = `700 ${stopFontSize}px system-ui, -apple-system, sans-serif`;
+      ctx.font = `800 ${stopFontSize}px system-ui, -apple-system, sans-serif`;
 
       for (const stop of localStops) {
         const w = latLngToWorld(stop.lat, stop.lng);
@@ -1363,10 +1363,10 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
 
         const label = stop.name.toUpperCase();
         const lw = ctx.measureText(label).width;
-        const bx = Math.max(18, Math.min(width - lw - 28, s.sx + scale * 10));
-        const by = Math.max(64, Math.min(height - 96, s.sy - scale * 11));
-        const bw = lw + scale * 14;
-        const bh = scale * 22;
+        const bx = Math.max(18, Math.min(width - lw - 34, s.sx + scale * 12));
+        const by = Math.max(68, Math.min(height - 108, s.sy - scale * 16));
+        const bw = lw + scale * 20;
+        const bh = scale * 32;
 
         // Avoid overlapping stop labels
         const overlaps = placedBoxes.some(

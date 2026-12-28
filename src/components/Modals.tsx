@@ -146,21 +146,6 @@ export function PrivacyModal({ open, onClose }: ModalProps) {
           </p>
         </div>
 
-        <div className="modal-step" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-          <span>
-            <strong>Open Source (MIT):</strong> Audit the code directly on GitHub.
-          </span>
-          <a
-            href="https://github.com/surendrary123/timeline-reel-studio"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-sm"
-            style={{ textDecoration: 'none' }}
-          >
-            github.com/surendrary123
-          </a>
-        </div>
-
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <button className="btn btn-primary" onClick={onClose}>
             <CheckCircle2 size={14} /> Got it

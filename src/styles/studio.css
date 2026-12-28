@@ -259,9 +259,10 @@ select {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 360px;
-  max-height: calc(100vh - 200px);
-  padding: 8px;
+  min-height: 540px;
+  height: calc(100vh - 185px);
+  max-height: calc(100vh - 170px);
+  padding: 4px;
   position: relative;
 }
 
@@ -906,8 +907,9 @@ select {
   }
 
   .stage-viewport {
-    min-height: 220px;
-    max-height: 58vh;
+    min-height: 380px;
+    height: 62vh;
+    max-height: 68vh;
   }
 
   .topbar {
