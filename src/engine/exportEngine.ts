@@ -112,7 +112,10 @@ async function exportWithMediabunny(
   }
 
   const desiredCodec = targetFormat === 'mp4' ? 'avc' : 'vp9';
-  const supported = await canEncodeVideo(desiredCodec, { width, height }).catch(() => false);
+  let supported = await canEncodeVideo(desiredCodec, { width, height }).catch(() => false);
+  if (!supported && targetFormat === 'mp4') {
+    supported = await canEncodeVideo('avc', { width, height }).catch(() => false);
+  }
   if (!supported) {
     return null;
   }
@@ -184,7 +187,11 @@ async function exportWithMediabunny(
 
   await output.start();
 
-  const fps = settings.fps;
+  // Auto-select safe frame rate for hardware encoders (4K or non-120fps GPUs cap gracefully to 60fps)
+  let fps: number = settings.fps;
+  if (fps === 120 && settings.resolution === '4k') {
+    fps = 60;
+  }
   const totalFrames = Math.max(30, Math.round(settings.durationSec * fps));
   const frameDuration = 1 / fps;
 
@@ -334,7 +341,8 @@ async function exportWithMediaRecorder(
   if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError');
 
   const chosen = pickMediaRecorderMime(preferMp4);
-  const stream = offscreen.captureStream(settings.fps);
+  const captureFps = Math.min(60, settings.fps); // MediaRecorder tops out cleanly at 60fps
+  const stream = offscreen.captureStream(captureFps);
   const recorder = new MediaRecorder(stream, {
     mimeType: chosen.mime,
     videoBitsPerSecond: settings.resolution === '4k' ? 14_000_000 : 8_000_000,

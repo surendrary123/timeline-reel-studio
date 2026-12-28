@@ -749,6 +749,177 @@ function drawModeIcon(
   ctx.restore();
 }
 
+interface TimelineStopRow {
+  name: string;
+  color: string;
+  isCurrent: boolean;
+}
+
+/**
+ * Build chronological sequence of visited places INCLUDING return visits
+ * (e.g. Location 1 -> Location 2 -> Location 1 -> Location 3 -> Location 1).
+ * Only collapses immediately consecutive identical entries (A, A -> A).
+ */
+function buildVisitedTimelineRows(
+  plan: TimelinePlan,
+  state: FrameState,
+  placeNameService?: PlaceNameService
+): TimelineStopRow[] {
+  const rows: TimelineStopRow[] = [];
+  if (plan.entries.length === 0 || state.activeEntryIndex < 0) return rows;
+
+  const lastIdx = state.inZoomOut ? plan.entries.length - 1 : state.activeEntryIndex;
+
+  const pushPlace = (name: string, color: string, isCurrent: boolean) => {
+    const clean = name.trim();
+    if (!clean) return;
+    const prev = rows[rows.length - 1];
+    if (prev && prev.name.toLowerCase() === clean.toLowerCase()) {
+      prev.isCurrent = isCurrent;
+      prev.color = color;
+      return;
+    }
+    rows.push({ name: clean, color, isCurrent });
+  };
+
+  for (let i = 0; i <= lastIdx; i++) {
+    const entry = plan.entries[i];
+    const trip = entry.trip;
+    const isActiveTrip = !state.inZoomOut && i === state.activeEntryIndex;
+
+    let startName = '';
+    let endName = '';
+
+    if (trip.label && trip.label.includes('→')) {
+      const parts = trip.label.split('→');
+      startName = parts[0]?.trim() ?? '';
+      endName = parts[parts.length - 1]?.trim() ?? '';
+    } else if (placeNameService && trip.points.length > 0) {
+      startName = placeNameService.getCachedPoint(trip.points[0].lat, trip.points[0].lng)?.name ?? '';
+      endName =
+        placeNameService.getCachedPoint(
+          trip.points[trip.points.length - 1].lat,
+          trip.points[trip.points.length - 1].lng
+        )?.name ?? '';
+    }
+
+    if (!startName && !endName) {
+      const fallback = trip.label ?? `Stop ${i + 1}`;
+      pushPlace(fallback, entry.color, isActiveTrip);
+      continue;
+    }
+
+    if (startName) {
+      pushPlace(startName, entry.color, isActiveTrip && state.activeTripProgress < 0.45);
+    }
+    // Show destination as the active dot crosses 30% of the leg (or always for completed legs)
+    if (endName && (!isActiveTrip || state.activeTripProgress >= 0.3)) {
+      pushPlace(endName, entry.color, isActiveTrip && state.activeTripProgress >= 0.3);
+    }
+  }
+
+  return rows;
+}
+
+function drawVisitedTimelinePanel(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  settings: ReelSettings,
+  plan: TimelinePlan,
+  state: FrameState,
+  placeNameService?: PlaceNameService
+) {
+  const rows = buildVisitedTimelineRows(plan, state, placeNameService);
+  if (rows.length === 0) return;
+
+  const style = MAP_STYLES[settings.mapStyle];
+  const scale = Math.min(width, height) / 1080;
+  const isVertical = settings.aspectRatio === '9:16';
+
+  // Keep compact & sleek on the left edge between Year badge and bottom HUD card
+  const maxVisible = isVertical ? 9 : 7;
+  const visible = rows.slice(-maxVisible);
+  const hasMoreAbove = rows.length > maxVisible;
+
+  const padX = isVertical ? Math.round(width * 0.058) : Math.round(width * 0.038);
+  const topY = isVertical ? Math.round(height * 0.086) + scale * 144 : Math.round(height * 0.052) + scale * 120;
+  const rowH = scale * (isVertical ? 42 : 34);
+  const headerH = scale * (isVertical ? 34 : 28);
+  const panelW = Math.round(scale * (isVertical ? 300 : 258));
+  const panelH = headerH + visible.length * rowH + scale * 16;
+
+  // Never collide with the bottom HUD card
+  const maxAllowedBottom = isVertical ? height * 0.66 : height * 0.72;
+  if (topY + panelH > maxAllowedBottom) return;
+
+  const cardBg = style.isDark ? 'rgba(9, 13, 22, 0.78)' : 'rgba(255, 255, 255, 0.86)';
+  const cardBorder = style.isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.14)';
+  const textPrimary = style.isDark ? '#f8fafc' : '#0f172a';
+  const textMuted = style.isDark ? 'rgba(203, 213, 225, 0.72)' : 'rgba(51, 65, 85, 0.76)';
+
+  ctx.save();
+  roundRectPath(ctx, padX, topY, panelW, panelH, scale * 18);
+  ctx.fillStyle = cardBg;
+  ctx.fill();
+  ctx.strokeStyle = cardBorder;
+  ctx.lineWidth = Math.max(1, scale * 1.6);
+  ctx.stroke();
+
+  // Header
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#00f5d4';
+  ctx.font = `800 ${Math.round(scale * (isVertical ? 16 : 13.5))}px system-ui, -apple-system, sans-serif`;
+  ctx.fillText(
+    hasMoreAbove ? `TIMELINE · ${rows.length} STOPS` : 'PLACES TIMELINE',
+    padX + scale * 18,
+    topY + headerH * 0.55
+  );
+
+  // Connecting vertical rail line
+  const dotX = padX + scale * 26;
+  const firstY = topY + headerH + rowH * 0.5;
+  const lastY = firstY + (visible.length - 1) * rowH;
+  if (visible.length >= 2) {
+    ctx.strokeStyle = style.isDark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.22)';
+    ctx.lineWidth = Math.max(1.5, scale * 2.2);
+    ctx.beginPath();
+    ctx.moveTo(dotX, firstY);
+    ctx.lineTo(dotX, lastY);
+    ctx.stroke();
+  }
+
+  visible.forEach((row, idx) => {
+    const cy = firstY + idx * rowH;
+    // Glow ring on current active stop
+    if (row.isCurrent) {
+      ctx.beginPath();
+      ctx.arc(dotX, cy, scale * 10, 0, Math.PI * 2);
+      ctx.fillStyle = row.color;
+      ctx.globalAlpha = 0.28;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.beginPath();
+    ctx.arc(dotX, cy, scale * (row.isCurrent ? 6.2 : 4.6), 0, Math.PI * 2);
+    ctx.fillStyle = row.color;
+    ctx.fill();
+    if (row.isCurrent) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.2, scale * 1.8);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = row.isCurrent ? textPrimary : textMuted;
+    ctx.font = `${row.isCurrent ? '800' : '600'} ${Math.round(scale * (isVertical ? 20 : 16))}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(row.name.toUpperCase(), dotX + scale * 18, cy + 0.5, panelW - scale * 58);
+  });
+
+  ctx.restore();
+}
+
 function drawHud(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -1342,16 +1513,45 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
     const lineW = isActive ? baseLineW * 1.15 : baseLineW * 0.92;
     drawPolyline(ctx, drawPts, entry.color, lineW, alpha, settings.showGlow, isFlight);
 
-    // Optional subtle city/trip start marker dot
+    // Highlight visited places clearly after each path finishes (and brighter in finale zoom-out!)
     if (drawPts.length > 0) {
+      const isCompletedOrFinale = state.inZoomOut || !isActive;
       const startPt = drawPts[0];
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(startPt.sx, startPt.sy, Math.max(2.5, scale * 4.5), 0, Math.PI * 2);
-      ctx.fillStyle = entry.color;
-      ctx.globalAlpha = state.inZoomOut ? 0.9 : 0.72;
-      ctx.fill();
-      ctx.restore();
+      const endPt = drawPts[drawPts.length - 1];
+
+      const drawVisitedPin = (pt: { sx: number; sy: number }, isEnd: boolean) => {
+        ctx.save();
+        if (isCompletedOrFinale) {
+          // Soft outer highlight halo
+          ctx.beginPath();
+          ctx.arc(pt.sx, pt.sy, Math.max(6, scale * 14), 0, Math.PI * 2);
+          ctx.fillStyle = entry.color;
+          ctx.globalAlpha = state.inZoomOut ? 0.34 : 0.22;
+          ctx.fill();
+
+          // Crisp highlighted ring
+          ctx.globalAlpha = state.inZoomOut ? 1 : 0.85;
+          ctx.beginPath();
+          ctx.arc(pt.sx, pt.sy, Math.max(4, scale * (isEnd ? 7.5 : 6)), 0, Math.PI * 2);
+          ctx.fillStyle = entry.color;
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = Math.max(1.4, scale * 2);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(pt.sx, pt.sy, Math.max(3, scale * 5), 0, Math.PI * 2);
+          ctx.fillStyle = entry.color;
+          ctx.globalAlpha = 0.8;
+          ctx.fill();
+        }
+        ctx.restore();
+      };
+
+      drawVisitedPin(startPt, false);
+      if (isCompletedOrFinale && drawPts.length > 1) {
+        drawVisitedPin(endPt, true);
+      }
     }
 
     // Draw crisp resolved local area / town / village stop pins & labels along the active route
@@ -1476,7 +1676,7 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
     drawSafeZoneGuide(ctx, width, height);
   }
 
-  // 5. HUD & Mandatory Attribution (with resolved live town/village/route name)
+  // 5. HUD, Chronological Side Timeline Window & Mandatory Attribution
   const activeEntry =
     state.activeEntryIndex >= 0 && plan.entries[state.activeEntryIndex]
       ? plan.entries[state.activeEntryIndex]
@@ -1486,6 +1686,10 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
       (placeNameService ? placeNameService.getRouteDisplay(activeEntry.trip) : null)
     : null;
   drawHud(ctx, width, height, settings, plan, state, isDemo, activePlaceText);
+
+  if (settings.showTimelineList && !isPoster && state.outroAlpha < 0.35) {
+    drawVisitedTimelinePanel(ctx, width, height, settings, plan, state, placeNameService);
+  }
 
   // 6. Optional Year Wrapped Outro Stats Card (with unique places visited!)
   if (state.outroAlpha > 0 && !isPoster) {

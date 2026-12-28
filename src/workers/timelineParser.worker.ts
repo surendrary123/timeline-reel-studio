@@ -429,6 +429,7 @@ function groupIntoTrips(rawSegments: RawSegment[]): Trip[] {
   }> = [];
 
   for (const seg of valid) {
+    // Split into a new trip if the year changes within the merged segment (keeps every year intact!)
     const segYear = new Date(seg.startTime).getFullYear();
     const last = merged[merged.length - 1];
 

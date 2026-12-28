@@ -164,7 +164,7 @@ export interface ReelSettings {
   dateTo: string; // YYYY-MM-DD or ''
   minDistanceKm: number;
   durationSec: number;
-  fps: 30 | 60;
+  fps: 30 | 60 | 120;
   resolution: ResolutionTier;
   aspectRatio: AspectRatioId;
   mapStyle: MapStyleId;
@@ -178,6 +178,7 @@ export interface ReelSettings {
   showLeadingMarker: boolean;
   showLabels: boolean;
   showLandmarks: boolean;
+  showTimelineList: boolean;
   showSafeZoneGuide: boolean;
   showOutroCard: boolean;
   cameraMode: CameraMode;

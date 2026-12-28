@@ -17,7 +17,7 @@ interface DemoLegSpec {
  */
 const DEMO_LEGS: DemoLegSpec[] = [
   {
-    label: 'Atlantic Coast Start',
+    label: 'Lisbon → Madrid',
     month: 0,
     day: 14,
     durationHours: 6,
@@ -31,7 +31,7 @@ const DEMO_LEGS: DemoLegSpec[] = [
     arcLift: 0,
   },
   {
-    label: 'Iberian High-Speed',
+    label: 'Madrid → Barcelona',
     month: 1,
     day: 21,
     durationHours: 4,
@@ -45,7 +45,7 @@ const DEMO_LEGS: DemoLegSpec[] = [
     arcLift: 0,
   },
   {
-    label: 'Mediterranean Drift',
+    label: 'Barcelona → Nice',
     month: 3,
     day: 6,
     durationHours: 7,
@@ -65,7 +65,7 @@ const DEMO_LEGS: DemoLegSpec[] = [
     arcLift: 0,
   },
   {
-    label: 'Riviera to Alps',
+    label: 'Nice → Zurich',
     month: 4,
     day: 18,
     durationHours: 5,
@@ -81,7 +81,7 @@ const DEMO_LEGS: DemoLegSpec[] = [
     arcLift: 0,
   },
   {
-    label: 'Alpine Crossing',
+    label: 'Zurich → Vienna',
     month: 6,
     day: 9,
     durationHours: 6,
@@ -92,10 +92,10 @@ const DEMO_LEGS: DemoLegSpec[] = [
       [48.14, 11.58],
       [48.21, 16.37],
     ],
-    arcLift: 0.04,
+    arcLift: 0,
   },
   {
-    label: 'Bohemian Loop',
+    label: 'Vienna → Berlin',
     month: 7,
     day: 24,
     durationHours: 5,
@@ -107,10 +107,10 @@ const DEMO_LEGS: DemoLegSpec[] = [
       [51.05, 13.74],
       [52.52, 13.4],
     ],
-    arcLift: -0.02,
+    arcLift: 0,
   },
   {
-    label: 'Baltic Air Hop',
+    label: 'Berlin → Copenhagen',
     month: 8,
     day: 15,
     durationHours: 2,
@@ -122,7 +122,7 @@ const DEMO_LEGS: DemoLegSpec[] = [
     arcLift: 0.14,
   },
   {
-    label: 'North Sea Return',
+    label: 'Copenhagen → Amsterdam',
     month: 10,
     day: 3,
     durationHours: 7,
@@ -138,7 +138,7 @@ const DEMO_LEGS: DemoLegSpec[] = [
     arcLift: 0,
   },
   {
-    label: 'Channel Finale',
+    label: 'Amsterdam → Paris',
     month: 11,
     day: 12,
     durationHours: 5,

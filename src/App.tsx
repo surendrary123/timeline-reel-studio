@@ -76,7 +76,7 @@ const DEFAULT_SETTINGS: ReelSettings = {
   dateTo: '',
   minDistanceKm: 1,
   durationSec: 45,
-  fps: 30,
+  fps: 60,
   resolution: '1080p',
   aspectRatio: '9:16',
   mapStyle: 'dark-matter',
@@ -90,6 +90,7 @@ const DEFAULT_SETTINGS: ReelSettings = {
   showLeadingMarker: true,
   showLabels: true,
   showLandmarks: true,
+  showTimelineList: true,
   showSafeZoneGuide: false,
   showOutroCard: true,
   cameraMode: 'follow',
@@ -1466,6 +1467,7 @@ export function App() {
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                       {timelineData.stats.years.map((y) => {
                         const active = settings.selectedYears.includes(y);
+                        const yearCount = timelineData.trips.filter((t) => t.year === y).length;
                         return (
                           <button
                             key={y}
@@ -1486,11 +1488,18 @@ export function App() {
                               setProgress(0);
                             }}
                           >
-                            {y}
+                            {y} ({yearCount})
                           </button>
                         );
                       })}
                     </div>
+                    {timelineData.stats.years.length === 1 && (
+                      <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                        Only {timelineData.stats.years[0]} was found in this{' '}
+                        {isDemo ? 'demo' : 'file'}. To combine multiple years, upload multiple
+                        monthly/yearly JSON files together above or add trips in Manual Trip.
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid-2">
@@ -1868,6 +1877,16 @@ export function App() {
                     )
                   )}
                   <label className="toggle-row">
+                    <span>Places Timeline Side Window</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showTimelineList}
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, showTimelineList: e.target.checked }))
+                      }
+                    />
+                  </label>
+                  <label className="toggle-row">
                     <span>&ldquo;Year Wrapped&rdquo; Outro Stats Card</span>
                     <input
                       type="checkbox"
@@ -2145,7 +2164,7 @@ export function App() {
                           ...p,
                           aspectRatio: '9:16',
                           resolution: '720p',
-                          fps: 30,
+                          fps: 60,
                           durationSec: 28,
                         }));
                       }}
@@ -2162,7 +2181,7 @@ export function App() {
                           ...p,
                           aspectRatio: '9:16',
                           resolution: '1080p',
-                          fps: 30,
+                          fps: 60,
                           durationSec: 28,
                         }));
                       }}
@@ -2243,7 +2262,14 @@ export function App() {
                             <button
                               key={tier}
                               className={`option-tile ${settings.resolution === tier ? 'active' : ''}`}
-                              onClick={() => setSettings((p) => ({ ...p, resolution: tier }))}
+                              onClick={() =>
+                                setSettings((p) => ({
+                                  ...p,
+                                  resolution: tier,
+                                  // Auto-pick best suited FPS: 60fps default, cap 120fps down on 4K
+                                  fps: tier === '4k' && p.fps === 120 ? 60 : p.fps < 60 ? 60 : p.fps,
+                                }))
+                              }
                             >
                               {tier.toUpperCase()}
                               <span className="option-sub">
@@ -2257,17 +2283,24 @@ export function App() {
 
                     {(selectedFormat === 'mp4' || selectedFormat === 'webm') && (
                       <div className="field-group">
-                        <span className="field-label">Framerate</span>
-                        <div className="grid-2">
-                          {([30, 60] as const).map((fps) => (
+                        <span className="field-label">Framerate (Auto-matched to resolution)</span>
+                        <div className="grid-3">
+                          {([30, 60, 120] as const).map((fps) => (
                             <button
                               key={fps}
+                              disabled={fps === 120 && settings.resolution === '4k'}
                               className={`option-tile ${settings.fps === fps ? 'active' : ''}`}
                               onClick={() => setSettings((p) => ({ ...p, fps }))}
                             >
                               {fps} FPS
                               <span className="option-sub">
-                                {fps === 30 ? 'Balanced & Fast' : 'Ultra-Smooth'}
+                                {fps === 30
+                                  ? 'Smaller File'
+                                  : fps === 60
+                                    ? 'Recommended'
+                                    : settings.resolution === '4k'
+                                      ? '720p/1080p'
+                                      : 'Ultra-Fluid'}
                               </span>
                             </button>
                           ))}

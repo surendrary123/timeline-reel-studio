@@ -51,15 +51,15 @@ function isAllowedLicense(rawLicense: string | undefined): boolean {
 
 /** Map famous city-corridor demo trip labels to public landmark Wikipedia titles */
 const DEMO_LANDMARK_TITLES: Record<string, string> = {
-  'Atlantic Coast Start': 'Belém Tower',
-  'Iberian High-Speed': 'Royal Palace of Madrid',
-  'Mediterranean Drift': 'Sagrada Família',
-  'Riviera to Alps': 'Promenade des Anglais',
-  'Alpine Crossing': 'Grossmünster',
-  'Bohemian Loop': "St. Stephen's Cathedral, Vienna",
-  'Baltic Air Hop': 'Brandenburg Gate',
-  'North Sea Return': 'The Little Mermaid (statue)',
-  'Channel Finale': 'Eiffel Tower',
+  'Lisbon → Madrid': 'Belém Tower',
+  'Madrid → Barcelona': 'Royal Palace of Madrid',
+  'Barcelona → Nice': 'Sagrada Família',
+  'Nice → Zurich': 'Promenade des Anglais',
+  'Zurich → Vienna': 'Grossmünster',
+  'Vienna → Berlin': "St. Stephen's Cathedral, Vienna",
+  'Berlin → Copenhagen': 'Brandenburg Gate',
+  'Copenhagen → Amsterdam': 'The Little Mermaid (statue)',
+  'Amsterdam → Paris': 'Eiffel Tower',
 };
 
 /**
