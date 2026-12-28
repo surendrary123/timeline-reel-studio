@@ -124,7 +124,7 @@ async function exportWithMediabunny(
   const offscreen = document.createElement('canvas');
   offscreen.width = width;
   offscreen.height = height;
-  const ctx = offscreen.getContext('2d', { alpha: false });
+  const ctx = offscreen.getContext('2d', { alpha: false, desynchronized: true });
   if (!ctx) return null;
 
   const plan = buildTimelinePlan(trips, width, height, settings);
@@ -165,8 +165,9 @@ async function exportWithMediabunny(
 
   const videoSource = new CanvasSource(offscreen, {
     codec: desiredCodec,
-    quality: settings.resolution === '4k' ? QUALITY_HIGH : QUALITY_HIGH,
-    keyFrameInterval: 2,
+    quality: QUALITY_HIGH,
+    hardwareAcceleration: 'prefer-hardware',
+    keyFrameInterval: 3,
   });
   output.addVideoTrack(videoSource);
 
@@ -195,6 +196,17 @@ async function exportWithMediabunny(
   const totalFrames = Math.max(30, Math.round(settings.durationSec * fps));
   const frameDuration = 1 / fps;
 
+  // Unclamped micro-yield via MessageChannel (avoids setTimeout's 4ms browser floor!)
+  const fastYield = () =>
+    new Promise<void>((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => resolve();
+      ch.port2.postMessage(null);
+    });
+
+  const encodeStartMs = performance.now();
+  let lastUiUpdateMs = encodeStartMs;
+
   try {
     for (let i = 0; i < totalFrames; i++) {
       if (signal.aborted) {
@@ -222,15 +234,21 @@ async function exportWithMediabunny(
 
       await videoSource.add(tSec, frameDuration);
 
-      // Yield occasionally so UI progress bar stays responsive
-      if (i % 2 === 0 || i === totalFrames - 1) {
-        const pct = 10 + Math.round((i / totalFrames) * 80);
+      // Update UI & yield only every ~80ms so the encoder runs flat-out at peak speed!
+      const now = performance.now();
+      if (now - lastUiUpdateMs >= 80 || i === totalFrames - 1) {
+        lastUiUpdateMs = now;
+        const doneFrames = i + 1;
+        const elapsedSec = Math.max(0.05, (now - encodeStartMs) / 1000);
+        const speedFps = doneFrames / elapsedSec;
+        const remainingSec = Math.max(0, Math.round((totalFrames - doneFrames) / Math.max(1, speedFps)));
+        const pct = 10 + Math.round((doneFrames / totalFrames) * 80);
         onProgress({
           phase: 'rendering',
           progress: pct,
-          detail: `Encoding frame ${i + 1} / ${totalFrames} (${targetFormat.toUpperCase()} · WebCodecs)`,
+          detail: `Encoding ${doneFrames}/${totalFrames} · ${Math.round(speedFps)} fps · ~${remainingSec}s left`,
         });
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await fastYield();
       }
     }
 

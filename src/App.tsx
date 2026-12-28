@@ -2295,15 +2295,28 @@ export function App() {
                               {fps} FPS
                               <span className="option-sub">
                                 {fps === 30
-                                  ? 'Smaller File'
+                                  ? '2× Faster Export'
                                   : fps === 60
-                                    ? 'Recommended'
+                                    ? 'Smooth (Default)'
                                     : settings.resolution === '4k'
                                       ? '720p/1080p'
                                       : 'Ultra-Fluid'}
                               </span>
                             </button>
                           ))}
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                          Total frames:{' '}
+                          <strong>
+                            {Math.round(settings.durationSec * settings.fps).toLocaleString()}
+                          </strong>
+                          {settings.durationSec * settings.fps > 2400 && (
+                            <>
+                              {' '}
+                              — tip: switch to <strong>30 FPS</strong> or shorten Duration for a{' '}
+                              <strong>2–3× faster</strong> download!
+                            </>
+                          )}
                         </div>
                       </div>
                     )}

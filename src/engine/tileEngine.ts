@@ -15,6 +15,7 @@ interface CachedTile {
  */
 export class TileEngine {
   private cache = new Map<string, CachedTile>();
+  private vignetteCache = new Map<string, HTMLCanvasElement>();
   private maxCacheSize = 520;
   private onTileLoad?: () => void;
 
@@ -219,11 +220,7 @@ export class TileEngine {
     // Subtle cartographic graticule beneath tiles
     this.drawGraticule(ctx, width, height, style.gridColor, topLeftWorldPxX, topLeftWorldPxY, drawTileSize);
 
-    // Base raster tiles (slightly darker contrast for Dark Canvas so neon routes shine)
-    ctx.save();
-    if (style.id === 'dark-matter') {
-      ctx.filter = 'brightness(0.76) contrast(1.18)';
-    }
+    // Base raster tiles (fast tint overlay instead of expensive per-frame CSS canvas filter!)
     this.drawLayer(
       ctx,
       style,
@@ -237,7 +234,10 @@ export class TileEngine {
       topLeftWorldPxX,
       topLeftWorldPxY
     );
-    ctx.restore();
+    if (style.id === 'dark-matter') {
+      ctx.fillStyle = 'rgba(6, 9, 16, 0.28)';
+      ctx.fillRect(0, 0, width, height);
+    }
 
     // Optional city/border reference labels layer
     if (style.overlayUrlTemplate) {
@@ -259,20 +259,33 @@ export class TileEngine {
       ctx.restore();
     }
 
-    // Subtle atmospheric vignette
+    // Cached atmospheric vignette overlay (drawn once per size/theme — zero gradient alloc per frame)
     if (style.vignetteAlpha > 0) {
-      const grad = ctx.createRadialGradient(
-        width / 2,
-        height * 0.48,
-        Math.min(width, height) * 0.25,
-        width / 2,
-        height * 0.5,
-        Math.max(width, height) * 0.72
-      );
-      grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      grad.addColorStop(1, `rgba(4, 7, 14, ${style.vignetteAlpha})`);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, width, height);
+      const vKey = `${width}x${height}@${style.vignetteAlpha}`;
+      let vCanvas = this.vignetteCache.get(vKey);
+      if (!vCanvas) {
+        vCanvas = document.createElement('canvas');
+        vCanvas.width = width;
+        vCanvas.height = height;
+        const vCtx = vCanvas.getContext('2d');
+        if (vCtx) {
+          const grad = vCtx.createRadialGradient(
+            width / 2,
+            height * 0.48,
+            Math.min(width, height) * 0.25,
+            width / 2,
+            height * 0.5,
+            Math.max(width, height) * 0.72
+          );
+          grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+          grad.addColorStop(1, `rgba(4, 7, 14, ${style.vignetteAlpha})`);
+          vCtx.fillStyle = grad;
+          vCtx.fillRect(0, 0, width, height);
+        }
+        if (this.vignetteCache.size > 6) this.vignetteCache.clear();
+        this.vignetteCache.set(vKey, vCanvas);
+      }
+      ctx.drawImage(vCanvas, 0, 0);
     }
   }
 
@@ -369,5 +382,6 @@ export class TileEngine {
 
   public clear(): void {
     this.cache.clear();
+    this.vignetteCache.clear();
   }
 }
