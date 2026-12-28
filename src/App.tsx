@@ -39,7 +39,12 @@ import {
 } from './config/styles';
 import { createSyntheticDemoData } from './data/demoRoute';
 import { POPULAR_CITIES } from './data/popularCities';
-import { runExportJob, type ExportProgressUpdate, type ExportResult } from './engine/exportEngine';
+import {
+  estimateVideoSizeMb,
+  runExportJob,
+  type ExportProgressUpdate,
+  type ExportResult,
+} from './engine/exportEngine';
 import {
   buildTimelinePlan,
   evaluateFrameState,
@@ -53,6 +58,7 @@ import { TileEngine } from './engine/tileEngine';
 import type {
   ActivityKind,
   AudioTrackInfo,
+  CompressionPreset,
   ExportFormat,
   ParsedTimelineResult,
   ReelSettings,
@@ -78,6 +84,7 @@ const DEFAULT_SETTINGS: ReelSettings = {
   durationSec: 45,
   fps: 60,
   resolution: '1080p',
+  compression: 'balanced',
   aspectRatio: '9:16',
   mapStyle: 'dark-matter',
   colorMode: 'per-trip',
@@ -2165,6 +2172,7 @@ export function App() {
                           aspectRatio: '9:16',
                           resolution: '720p',
                           fps: 60,
+                          compression: 'compact',
                           durationSec: 28,
                         }));
                       }}
@@ -2215,7 +2223,7 @@ export function App() {
                     {(
                       [
                         { id: 'mp4', name: 'MP4 (H.264)', desc: 'Primary · WebCodecs', icon: Film },
-                        { id: 'webm', name: 'WebM (VP9)', desc: 'High compression', icon: Film },
+                        { id: 'webm', name: 'WebM (VP9)', desc: '~25% smaller file', icon: Film },
                         { id: 'gif', name: 'Animated GIF', desc: 'Looping preview', icon: Sparkles },
                         { id: 'png', name: 'Poster PNG', desc: 'Lossless summary', icon: ImageIcon },
                         { id: 'jpg', name: 'Poster JPG', desc: 'Compact image', icon: ImageIcon },
@@ -2282,43 +2290,81 @@ export function App() {
                     </div>
 
                     {(selectedFormat === 'mp4' || selectedFormat === 'webm') && (
-                      <div className="field-group">
-                        <span className="field-label">Framerate (Auto-matched to resolution)</span>
-                        <div className="grid-3">
-                          {([30, 60, 120] as const).map((fps) => (
-                            <button
-                              key={fps}
-                              disabled={fps === 120 && settings.resolution === '4k'}
-                              className={`option-tile ${settings.fps === fps ? 'active' : ''}`}
-                              onClick={() => setSettings((p) => ({ ...p, fps }))}
-                            >
-                              {fps} FPS
-                              <span className="option-sub">
-                                {fps === 30
-                                  ? '2× Faster Export'
-                                  : fps === 60
-                                    ? 'Smooth (Default)'
-                                    : settings.resolution === '4k'
-                                      ? '720p/1080p'
-                                      : 'Ultra-Fluid'}
-                              </span>
-                            </button>
-                          ))}
+                      <>
+                        <div className="field-group">
+                          <span className="field-label">Compression &amp; File Size (Smart VBR)</span>
+                          <div className="grid-3">
+                            {(
+                              [
+                                { id: 'compact', label: 'Compact', sub: 'Smallest & fast' },
+                                { id: 'balanced', label: 'Balanced HD', sub: 'Recommended' },
+                                { id: 'high', label: 'High Clarity', sub: 'Sharpest' },
+                              ] as Array<{ id: CompressionPreset; label: string; sub: string }>
+                            ).map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                className={`option-tile ${settings.compression === c.id ? 'active' : ''}`}
+                                onClick={() => setSettings((p) => ({ ...p, compression: c.id }))}
+                              >
+                                {c.label}
+                                <span className="option-sub">{c.sub}</span>
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                        <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.35 }}>
-                          Total frames:{' '}
-                          <strong>
-                            {Math.round(settings.durationSec * settings.fps).toLocaleString()}
-                          </strong>
-                          {settings.durationSec * settings.fps > 2400 && (
-                            <>
-                              {' '}
-                              — tip: switch to <strong>30 FPS</strong> or shorten Duration for a{' '}
-                              <strong>2–3× faster</strong> download!
-                            </>
-                          )}
+
+                        <div className="field-group">
+                          <span className="field-label">Framerate (Auto-matched to resolution)</span>
+                          <div className="grid-3">
+                            {([30, 60, 120] as const).map((fps) => (
+                              <button
+                                key={fps}
+                                disabled={fps === 120 && settings.resolution === '4k'}
+                                className={`option-tile ${settings.fps === fps ? 'active' : ''}`}
+                                onClick={() => setSettings((p) => ({ ...p, fps }))}
+                              >
+                                {fps} FPS
+                                <span className="option-sub">
+                                  {fps === 30
+                                    ? '2× Faster Export'
+                                    : fps === 60
+                                      ? 'Smooth (Default)'
+                                      : settings.resolution === '4k'
+                                        ? '720p/1080p'
+                                        : 'Ultra-Fluid'}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                            Est. file size:{' '}
+                            <strong style={{ color: 'var(--accent)' }}>
+                              ~
+                              {estimateVideoSizeMb(
+                                settings.durationSec,
+                                settings.resolution,
+                                settings.fps,
+                                settings.compression,
+                                selectedFormat
+                              ).toFixed(1)}{' '}
+                              MB
+                            </strong>{' '}
+                            ·{' '}
+                            <strong>
+                              {Math.round(settings.durationSec * settings.fps).toLocaleString()}
+                            </strong>{' '}
+                            frames
+                            {settings.durationSec * settings.fps > 2400 && (
+                              <>
+                                {' '}
+                                — pick <strong>30 FPS</strong> for a <strong>2× faster</strong>{' '}
+                                export!
+                              </>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      </>
                     )}
                   </div>
                 )}

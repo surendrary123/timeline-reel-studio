@@ -99,6 +99,8 @@ export type AspectRatioId = '9:16' | '16:9' | '4:5' | '1:1' | '21:9';
 
 export type ResolutionTier = '720p' | '1080p' | '4k';
 
+export type CompressionPreset = 'compact' | 'balanced' | 'high';
+
 export interface AspectRatioPreset {
   id: AspectRatioId;
   label: string;
@@ -166,6 +168,7 @@ export interface ReelSettings {
   durationSec: number;
   fps: 30 | 60 | 120;
   resolution: ResolutionTier;
+  compression: CompressionPreset;
   aspectRatio: AspectRatioId;
   mapStyle: MapStyleId;
   colorMode: ColorMode;

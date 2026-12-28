@@ -6,12 +6,19 @@ import {
   CanvasSource,
   Mp4OutputFormat,
   Output,
-  QUALITY_HIGH,
+  Quality,
   QUALITY_MEDIUM,
   WebMOutputFormat,
 } from 'mediabunny';
 import { ASPECT_RATIOS, MAP_STYLES } from '../config/styles';
-import type { AudioTrackInfo, ExportFormat, ReelSettings, Trip } from '../types/timeline';
+import type {
+  AudioTrackInfo,
+  CompressionPreset,
+  ExportFormat,
+  ReelSettings,
+  ResolutionTier,
+  Trip,
+} from '../types/timeline';
 import { buildGeoJson, buildGpx, triggerBlobDownload } from '../utils/gisExport';
 import { formatYearsLabel } from '../utils/geo';
 import { buildTimelinePlan, getPrefetchCameras, renderReelFrame } from './reelRenderer';
@@ -96,6 +103,45 @@ async function prepareAudioBufferWithFade(
   return ctx.startRendering();
 }
 
+/**
+ * Crisp, social-media-optimized VBR target bitrates (bits/sec).
+ * Replaces mediabunny's huge unbounded QUALITY_HIGH (~45 Mbps -> 250 MB for 45s!)
+ * with clean H.264/VP9 bitrates (~10–25 MB for 45s 1080p with razor-sharp clarity).
+ */
+export function computeTargetBitrateBps(
+  resolution: ResolutionTier,
+  fps: number,
+  compression: CompressionPreset,
+  format: 'mp4' | 'webm' = 'mp4'
+): number {
+  let base = 3_200_000; // 1080p @ 30fps balanced = 3.2 Mbps (~18 MB for 45s)
+  if (resolution === '720p') {
+    base = fps >= 60 ? 2_500_000 : 1_700_000;
+  } else if (resolution === '1080p') {
+    base = fps >= 120 ? 6_500_000 : fps >= 60 ? 4_600_000 : 3_200_000;
+  } else {
+    // 4K
+    base = fps >= 60 ? 12_500_000 : 9_000_000;
+  }
+
+  const mult = compression === 'compact' ? 0.62 : compression === 'high' ? 1.55 : 1.0;
+  // VP9 achieves equivalent visual clarity at ~25% lower bitrate than H.264
+  const codecMult = format === 'webm' ? 0.75 : 1.0;
+  return Math.round(base * mult * codecMult);
+}
+
+export function estimateVideoSizeMb(
+  durationSec: number,
+  resolution: ResolutionTier,
+  fps: number,
+  compression: CompressionPreset,
+  format: 'mp4' | 'webm'
+): number {
+  const bps = computeTargetBitrateBps(resolution, fps, compression, format);
+  // VBR on map graphics typically uses ~75–85% of target average bitrate
+  return (bps * 0.82 * durationSec) / 8 / (1024 * 1024);
+}
+
 function ensureEven(n: number): number {
   return n % 2 === 0 ? n : n - 1;
 }
@@ -163,11 +209,28 @@ async function exportWithMediabunny(
     target,
   });
 
+  // Auto-select safe frame rate for hardware encoders (4K or non-120fps GPUs cap gracefully to 60fps)
+  let fps: number = settings.fps;
+  if (fps === 120 && settings.resolution === '4k') {
+    fps = 60;
+  }
+
+  const targetBitrate = computeTargetBitrateBps(
+    settings.resolution,
+    fps,
+    settings.compression,
+    targetFormat
+  );
+
   const videoSource = new CanvasSource(offscreen, {
     codec: desiredCodec,
-    quality: QUALITY_HIGH,
+    quality: new Quality({
+      bitrate: targetBitrate,
+      bitrateMode: 'variable',
+    }),
     hardwareAcceleration: 'prefer-hardware',
-    keyFrameInterval: 3,
+    latencyMode: 'realtime',
+    keyFrameInterval: 4,
   });
   output.addVideoTrack(videoSource);
 
@@ -188,11 +251,6 @@ async function exportWithMediabunny(
 
   await output.start();
 
-  // Auto-select safe frame rate for hardware encoders (4K or non-120fps GPUs cap gracefully to 60fps)
-  let fps: number = settings.fps;
-  if (fps === 120 && settings.resolution === '4k') {
-    fps = 60;
-  }
   const totalFrames = Math.max(30, Math.round(settings.durationSec * fps));
   const frameDuration = 1 / fps;
 
@@ -363,7 +421,12 @@ async function exportWithMediaRecorder(
   const stream = offscreen.captureStream(captureFps);
   const recorder = new MediaRecorder(stream, {
     mimeType: chosen.mime,
-    videoBitsPerSecond: settings.resolution === '4k' ? 14_000_000 : 8_000_000,
+    videoBitsPerSecond: computeTargetBitrateBps(
+      settings.resolution,
+      captureFps,
+      settings.compression,
+      chosen.ext
+    ),
   });
 
   const chunks: BlobPart[] = [];
