@@ -370,8 +370,9 @@ export function App() {
   // Latest frame state ref for click-to-pick Home Mask coordinate
   const lastCamRef = useRef(plan.overviewCamera);
 
-  // Main preview animation loop
+  // Main preview animation loop (COMPLETELY PAUSED during export so GPU/CPU go 100% to encoding!)
   useEffect(() => {
+    if (isExporting) return;
     let rafId = 0;
     let lastTs = performance.now();
     let lastUiSync = 0;
@@ -381,7 +382,7 @@ export function App() {
       lastTs = ts;
       elapsedRef.current += dt;
 
-      if (isPlayingRef.current && !isExporting && activeTrips.length > 0) {
+      if (isPlayingRef.current && activeTrips.length > 0) {
         const next = progressRef.current + dt / Math.max(5, settings.durationSec);
         progressRef.current = next >= 1 ? 0 : next;
         if (ts - lastUiSync > 90) {

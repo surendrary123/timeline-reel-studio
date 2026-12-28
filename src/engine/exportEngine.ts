@@ -170,7 +170,8 @@ async function exportWithMediabunny(
   const offscreen = document.createElement('canvas');
   offscreen.width = width;
   offscreen.height = height;
-  const ctx = offscreen.getContext('2d', { alpha: false, desynchronized: true });
+  // Do NOT set desynchronized: true — it triggers severe GPU->CPU readback stalls with WebCodecs on Windows!
+  const ctx = offscreen.getContext('2d', { alpha: false });
   if (!ctx) return null;
 
   const plan = buildTimelinePlan(trips, width, height, settings);
@@ -228,8 +229,8 @@ async function exportWithMediabunny(
       bitrate: targetBitrate,
       bitrateMode: 'variable',
     }),
-    hardwareAcceleration: 'prefer-hardware',
-    latencyMode: 'realtime',
+    // Let browser pick the fastest working encoder (GPU or OpenH264) without stalling buggy drivers
+    hardwareAcceleration: 'no-preference',
     keyFrameInterval: 4,
   });
   output.addVideoTrack(videoSource);
@@ -292,19 +293,29 @@ async function exportWithMediabunny(
 
       await videoSource.add(tSec, frameDuration);
 
-      // Update UI & yield only every ~80ms so the encoder runs flat-out at peak speed!
+      // Yield to UI every ~100ms + detect severe WebCodecs driver stalls (< 3 fps after 12 frames)
       const now = performance.now();
-      if (now - lastUiUpdateMs >= 80 || i === totalFrames - 1) {
+      if (i === 11) {
+        const checkElapsed = (now - encodeStartMs) / 1000;
+        const earlyFps = 12 / Math.max(0.05, checkElapsed);
+        if (earlyFps < 3.0) {
+          // Hardware encoder stalled on this device — fall back automatically to fast MediaRecorder!
+          await output.cancel().catch(() => undefined);
+          return null;
+        }
+      }
+
+      if (now - lastUiUpdateMs >= 100 || i === totalFrames - 1) {
         lastUiUpdateMs = now;
         const doneFrames = i + 1;
         const elapsedSec = Math.max(0.05, (now - encodeStartMs) / 1000);
         const speedFps = doneFrames / elapsedSec;
-        const remainingSec = Math.max(0, Math.round((totalFrames - doneFrames) / Math.max(1, speedFps)));
+        const remainingSec = Math.max(0, Math.round((totalFrames - doneFrames) / Math.max(0.5, speedFps)));
         const pct = 10 + Math.round((doneFrames / totalFrames) * 80);
         onProgress({
           phase: 'rendering',
           progress: pct,
-          detail: `Encoding ${doneFrames}/${totalFrames} · ${Math.round(speedFps)} fps · ~${remainingSec}s left`,
+          detail: `Encoding ${doneFrames}/${totalFrames} · ${speedFps.toFixed(speedFps < 10 ? 1 : 0)} fps · ~${remainingSec}s left`,
         });
         await fastYield();
       }
