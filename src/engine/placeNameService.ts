@@ -31,9 +31,9 @@ export class PlaceNameService {
   }
 
   private getKey(lat: number, lng: number): string {
-    // 0.02° (~2.2 km) resolves real local areas, neighborhoods, towns, and villages
-    const rLat = (Math.round(lat * 50) / 50).toFixed(2);
-    const rLng = (Math.round(lng * 50) / 50).toFixed(2);
+    // 0.005° (~550 m) resolves exact villages, towns, colonies, and cities
+    const rLat = (Math.round(lat * 200) / 200).toFixed(3);
+    const rLng = (Math.round(lng * 200) / 200).toFixed(3);
     return `${rLat},${rLng}`;
   }
 
@@ -75,15 +75,26 @@ export class PlaceNameService {
     if (trip.points.length === 0) return out;
 
     const sampleIdxs =
-      trip.points.length >= 12
+      trip.points.length >= 24 && trip.distanceKm > 120
         ? [
             0,
-            Math.floor(trip.points.length * 0.25),
-            Math.floor(trip.points.length * 0.5),
-            Math.floor(trip.points.length * 0.75),
+            Math.floor(trip.points.length * 0.14),
+            Math.floor(trip.points.length * 0.28),
+            Math.floor(trip.points.length * 0.42),
+            Math.floor(trip.points.length * 0.56),
+            Math.floor(trip.points.length * 0.70),
+            Math.floor(trip.points.length * 0.85),
             trip.points.length - 1,
           ]
-        : [0, trip.points.length - 1];
+        : trip.points.length >= 10
+          ? [
+              0,
+              Math.floor(trip.points.length * 0.25),
+              Math.floor(trip.points.length * 0.5),
+              Math.floor(trip.points.length * 0.75),
+              trip.points.length - 1,
+            ]
+          : [0, trip.points.length - 1];
 
     for (const idx of sampleIdxs) {
       const pt = trip.points[idx];
@@ -115,8 +126,8 @@ export class PlaceNameService {
       }
     }
 
-    const rLat = Math.round(lat * 50) / 50;
-    const rLng = Math.round(lng * 50) / 50;
+    const rLat = Math.round(lat * 200) / 200;
+    const rLng = Math.round(lng * 200) / 200;
     const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${rLat}&longitude=${rLng}&localityLanguage=en`;
 
     const p = fetch(url, { referrerPolicy: 'no-referrer' })
@@ -163,15 +174,26 @@ export class PlaceNameService {
     for (const trip of trips.slice(0, limit)) {
       if (trip.points.length === 0) continue;
       const samplePoints =
-        trip.distanceKm > 80 && trip.points.length >= 12
+        trip.distanceKm > 120 && trip.points.length >= 24
           ? [
               trip.points[0],
-              trip.points[Math.floor(trip.points.length * 0.25)],
-              trip.points[Math.floor(trip.points.length * 0.5)],
-              trip.points[Math.floor(trip.points.length * 0.75)],
+              trip.points[Math.floor(trip.points.length * 0.14)],
+              trip.points[Math.floor(trip.points.length * 0.28)],
+              trip.points[Math.floor(trip.points.length * 0.42)],
+              trip.points[Math.floor(trip.points.length * 0.56)],
+              trip.points[Math.floor(trip.points.length * 0.70)],
+              trip.points[Math.floor(trip.points.length * 0.85)],
               trip.points[trip.points.length - 1],
             ]
-          : [trip.points[0], trip.points[trip.points.length - 1]];
+          : trip.distanceKm > 25 && trip.points.length >= 10
+            ? [
+                trip.points[0],
+                trip.points[Math.floor(trip.points.length * 0.25)],
+                trip.points[Math.floor(trip.points.length * 0.5)],
+                trip.points[Math.floor(trip.points.length * 0.75)],
+                trip.points[trip.points.length - 1],
+              ]
+            : [trip.points[0], trip.points[trip.points.length - 1]];
       for (const pt of samplePoints) {
         const key = this.getKey(pt.lat, pt.lng);
         if (seen.has(key) || this.cache.has(key)) continue;

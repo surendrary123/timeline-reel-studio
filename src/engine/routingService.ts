@@ -96,7 +96,7 @@ export class RoutingService {
         lng: c.lng,
         time: Math.round(startMs + (endMs - startMs) * (idx / (total - 1))),
       }));
-      const points = simplifyPointsByDistance(rawPoints, 160);
+      const points = simplifyPointsByDistance(rawPoints, 360);
       const cumDistKm = buildCumulativeDistances(points);
       return {
         points,

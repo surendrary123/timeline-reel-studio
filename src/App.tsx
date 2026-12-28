@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { ExportGuideModal, PrivacyModal } from './components/Modals';
+import { PlaceSearchInput } from './components/PlaceSearchInput';
 import {
   ASPECT_RATIOS,
   ASPECT_RATIO_LIST,
@@ -114,11 +115,19 @@ export function App() {
   const [isPickingHome, setIsPickingHome] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // Alternative import methods (Paste JSON / Manual Trip Builder)
+  // Alternative import methods (Paste JSON / Manual Trip Builder with global village/town search)
   const [importMode, setImportMode] = useState<'none' | 'paste' | 'manual'>('none');
   const [pastedJson, setPastedJson] = useState('');
-  const [manualFromIdx, setManualFromIdx] = useState(0); // Hyderabad
-  const [manualToIdx, setManualToIdx] = useState(1); // Bengaluru
+  const [manualFrom, setManualFrom] = useState<{ name: string; lat: number; lng: number }>({
+    name: POPULAR_CITIES[0].name,
+    lat: POPULAR_CITIES[0].lat,
+    lng: POPULAR_CITIES[0].lng,
+  });
+  const [manualTo, setManualTo] = useState<{ name: string; lat: number; lng: number }>({
+    name: POPULAR_CITIES[1].name,
+    lat: POPULAR_CITIES[1].lat,
+    lng: POPULAR_CITIES[1].lng,
+  });
   const [manualDate, setManualDate] = useState('2026-05-15');
   const [manualMode, setManualMode] = useState<ActivityKind>('TRAIN');
   const [manualLabel, setManualLabel] = useState('');
@@ -606,10 +615,14 @@ export function App() {
   }, [handleParseFiles, pastedJson]);
 
   const handleAddManualTrip = useCallback(async () => {
-    const fromCity = POPULAR_CITIES[manualFromIdx];
-    const toCity = POPULAR_CITIES[manualToIdx];
-    if (!fromCity || !toCity || fromCity.name === toCity.name) {
-      const msg = 'Choose two different cities for your manual trip.';
+    const fromCity = manualFrom;
+    const toCity = manualTo;
+    if (
+      !fromCity ||
+      !toCity ||
+      (Math.abs(fromCity.lat - toCity.lat) < 0.001 && Math.abs(fromCity.lng - toCity.lng) < 0.001)
+    ) {
+      const msg = 'Choose two different villages, towns, or cities for your manual trip.';
       setParseError(msg);
       showToast(msg, 'error');
       return;
@@ -623,7 +636,7 @@ export function App() {
       manualLabel.trim() || `${fromCity.name.split(',')[0]} → ${toCity.name.split(',')[0]}`;
 
     if (!routingService.isWaterAllowed(manualMode)) {
-      showToast(`Calculating real on-land route for ${tripTitle}…`, 'info');
+      showToast(`Calculating exact road route for ${tripTitle}…`, 'info');
     }
 
     try {
@@ -672,10 +685,8 @@ export function App() {
 
       setIsDemo(false);
       setManualLabel('');
-      // Auto-chain next leg: From = previous To!
-      setManualFromIdx(manualToIdx);
-      const nextTo = (manualToIdx + 1) % POPULAR_CITIES.length;
-      setManualToIdx(nextTo);
+      // Auto-chain next leg: From = exact previous To village/town/city!
+      setManualFrom(toCity);
 
       // Advance date slightly so multiple manual trips stay chronologically ordered
       const nextDateObj = new Date(startMs + 7 * 24 * 3600 * 1000);
@@ -687,10 +698,9 @@ export function App() {
         minDistanceKm: 0,
         dateFrom: '',
         dateTo: '',
-        showLandmarks: true, // Manual trips use public city centers, zero private coords
+        showLandmarks: true,
       }));
 
-      // Jump straight to the newly added trip so user IMMEDIATELY sees it animate!
       progressRef.current = newTripPositionRatio;
       setProgress(newTripPositionRatio);
       setIsPlaying(true);
@@ -709,10 +719,10 @@ export function App() {
   }, [
     isDemo,
     manualDate,
-    manualFromIdx,
+    manualFrom,
     manualLabel,
     manualMode,
-    manualToIdx,
+    manualTo,
     routingService,
     showToast,
     timelineData.trips,
@@ -1146,33 +1156,39 @@ export function App() {
 
                 {importMode === 'manual' && (
                   <div className="section-card">
-                    <div className="section-title">Manual Trip Builder (No File Needed)</div>
-                    <div className="grid-2">
-                      <div className="field-group">
-                        <label className="field-label" htmlFor="manual-from">From</label>
-                        <select
-                          id="manual-from"
-                          className="select-input"
-                          value={manualFromIdx}
-                          onChange={(e) => setManualFromIdx(Number(e.target.value))}
-                        >
-                          {POPULAR_CITIES.map((c, idx) => (
-                            <option key={c.name} value={idx}>{c.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="field-group">
-                        <label className="field-label" htmlFor="manual-to">To</label>
-                        <select
-                          id="manual-to"
-                          className="select-input"
-                          value={manualToIdx}
-                          onChange={(e) => setManualToIdx(Number(e.target.value))}
-                        >
-                          {POPULAR_CITIES.map((c, idx) => (
-                            <option key={c.name} value={idx}>{c.name}</option>
-                          ))}
-                        </select>
+                    <div className="section-title">Manual Trip Builder (Any Village / Town / City)</div>
+                    <PlaceSearchInput
+                      id="manual-from-search"
+                      label="From (search any village, town, mandal, or city)"
+                      selectedName={manualFrom.name}
+                      onSelect={(p) =>
+                        setManualFrom({ name: p.displayLabel, lat: p.lat, lng: p.lng })
+                      }
+                    />
+                    <PlaceSearchInput
+                      id="manual-to-search"
+                      label="To (search any village, town, mandal, or city)"
+                      selectedName={manualTo.name}
+                      onSelect={(p) =>
+                        setManualTo({ name: p.displayLabel, lat: p.lat, lng: p.lng })
+                      }
+                    />
+                    <div className="field-group">
+                      <span className="field-label">Quick destination presets</span>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {POPULAR_CITIES.slice(0, 10).map((c) => (
+                          <button
+                            key={c.name}
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ padding: '3px 7px', fontSize: 10 }}
+                            onClick={() =>
+                              setManualTo({ name: c.name, lat: c.lat, lng: c.lng })
+                            }
+                          >
+                            {c.name.split(',')[0]}
+                          </button>
+                        ))}
                       </div>
                     </div>
                     <div className="grid-2">
