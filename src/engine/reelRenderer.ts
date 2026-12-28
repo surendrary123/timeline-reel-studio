@@ -635,7 +635,12 @@ function drawHud(
   const yearText = String(settings.selectedYear);
 
   ctx.font = `700 ${eyebrowSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
-  const eyebrowText = isDemo ? 'DEMO · FICTIONAL ROUTE' : 'TIMELINE REEL';
+  const trimmedCustom = settings.customTitle.trim();
+  const eyebrowText = trimmedCustom
+    ? trimmedCustom.toUpperCase().slice(0, 32)
+    : isDemo
+      ? 'DEMO · FICTIONAL ROUTE'
+      : 'TIMELINE REEL';
   const eyebrowW = ctx.measureText(eyebrowText).width;
   const headerCardW = Math.max(scale * 220, eyebrowW + scale * 48);
   const headerCardH = scale * (isVertical ? 104 : 88);
@@ -823,8 +828,12 @@ function drawOutroStatsCard(
   ctx.fillText(`${formatKm(summary.totalKm)} km`, cx, cardY + pad + scale * 36);
 
   ctx.fillStyle = textMuted;
-  ctx.font = `600 ${Math.round(scale * 22)}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText('TOTAL DISTANCE TRAVELED', cx, cardY + pad + scale * 124);
+  ctx.font = `600 ${Math.round(scale * 20)}px system-ui, -apple-system, sans-serif`;
+  ctx.fillText(
+    `TOTAL DISTANCE · ${formatDistanceComparison(summary.totalKm).toUpperCase()}`,
+    cx,
+    cardY + pad + scale * 124
+  );
 
   // 3-column stat grid
   const statY = cardY + pad + scale * 184;
@@ -886,6 +895,20 @@ function drawOutroStatsCard(
   ctx.fillText('Generated 100% locally in Timeline Reel Studio · Zero uploads', cx, cardY + cardH - scale * 42);
 
   ctx.restore();
+}
+
+function formatDistanceComparison(totalKm: number): string {
+  if (totalKm <= 0) return 'Start your next journey';
+  if (totalKm < 120) {
+    const marathons = (totalKm / 42.195).toFixed(1);
+    return `≈ ${marathons}× full marathons`;
+  }
+  if (totalKm < 3200) {
+    const mumbaiDelhi = (totalKm / 1150).toFixed(1);
+    return `≈ ${mumbaiDelhi}× Mumbai ↔ Delhi`;
+  }
+  const earthPct = ((totalKm / 40075) * 100).toFixed(1);
+  return `≈ ${earthPct}% around the Earth`;
 }
 
 function drawCoverImage(

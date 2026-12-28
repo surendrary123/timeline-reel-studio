@@ -156,6 +156,7 @@ export interface LandmarkCardData {
 
 export interface ReelSettings {
   selectedYear: number;
+  customTitle: string;
   dateFrom: string; // YYYY-MM-DD or ''
   dateTo: string; // YYYY-MM-DD or ''
   minDistanceKm: number;

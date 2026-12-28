@@ -14,6 +14,7 @@ import {
   Music,
   Palette,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
   ShieldAlert,
@@ -61,6 +62,7 @@ const INITIAL_DEMO = createSyntheticDemoData(2026);
 
 const DEFAULT_SETTINGS: ReelSettings = {
   selectedYear: INITIAL_DEMO.stats.years[0],
+  customTitle: '',
   dateFrom: '',
   dateTo: '',
   minDistanceKm: 1,
@@ -94,6 +96,8 @@ export function App() {
   const [isDemo, setIsDemo] = useState(true);
   const [settings, setSettings] = useState<ReelSettings>(DEFAULT_SETTINGS);
   const [excludedTripIds, setExcludedTripIds] = useState<Set<string>>(() => new Set());
+  const [tripLabelOverrides, setTripLabelOverrides] = useState<Record<string, string>>({});
+  const [editingTripId, setEditingTripId] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<InspectorTab>('data');
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
@@ -197,10 +201,16 @@ export function App() {
     [yearFilteredTrips, settings.homeMask]
   );
 
-  // Active trips after user's Trip Manager checkboxes
+  // Active trips after user's Trip Manager checkboxes + custom inline names
   const activeTrips = useMemo(
-    () => maskedOutput.trips.filter((t) => !excludedTripIds.has(t.id)),
-    [maskedOutput.trips, excludedTripIds]
+    () =>
+      maskedOutput.trips
+        .filter((t) => !excludedTripIds.has(t.id))
+        .map((t) => {
+          const override = tripLabelOverrides[t.id]?.trim();
+          return override ? { ...t, label: override } : t;
+        }),
+    [maskedOutput.trips, excludedTripIds, tripLabelOverrides]
   );
 
   const previewDims = useMemo(() => {
@@ -305,6 +315,8 @@ export function App() {
     setTimelineData(freshDemo);
     setIsDemo(true);
     setExcludedTripIds(new Set());
+    setTripLabelOverrides({});
+    setEditingTripId(null);
     setAudioTrack(null);
     setParseError(null);
     setExportResult(null);
@@ -345,6 +357,8 @@ export function App() {
         setTimelineData(msg.payload);
         setIsDemo(false);
         setExcludedTripIds(new Set());
+        setTripLabelOverrides({});
+        setEditingTripId(null);
 
         const bestYear = msg.payload.stats.years[0] ?? new Date().getFullYear();
         const yearTrips = msg.payload.trips.filter((t) => t.year === bestYear);
@@ -919,6 +933,19 @@ export function App() {
             {activeTab === 'style' && (
               <>
                 <div className="section-card">
+                  <div className="section-title">Custom Title</div>
+                  <input
+                    type="text"
+                    className="text-input"
+                    maxLength={32}
+                    placeholder={isDemo ? 'e.g. My 2026 Road Trips' : 'e.g. India Travel Wrapped'}
+                    value={settings.customTitle}
+                    onChange={(e) => setSettings((p) => ({ ...p, customTitle: e.target.value }))}
+                    aria-label="Custom reel title"
+                  />
+                </div>
+
+                <div className="section-card">
                   <div className="section-title">Free Map Theme</div>
                   <div className="grid-2">
                     {MAP_STYLE_LIST.map((m) => (
@@ -1324,6 +1351,11 @@ export function App() {
                       {maskedOutput.trips.map((trip, i) => {
                         const excluded = excludedTripIds.has(trip.id);
                         const hasCustomPhoto = landmarkService.hasUserPhoto(trip.id);
+                        const displayLabel =
+                          tripLabelOverrides[trip.id]?.trim() ||
+                          trip.label ||
+                          `Trip ${i + 1} · ${TRANSPORT_MODE_LABELS[trip.activity]}`;
+                        const isEditing = editingTripId === trip.id;
                         const color =
                           settings.colorMode === 'transport-mode'
                             ? TRANSPORT_MODE_COLORS[trip.activity]
@@ -1339,22 +1371,56 @@ export function App() {
                               type="checkbox"
                               checked={!excluded}
                               onChange={() => toggleTrip(trip.id)}
-                              aria-label={`Include ${trip.label ?? `Trip ${i + 1}`}`}
+                              aria-label={`Include ${displayLabel}`}
                             />
                             <span className="trip-swatch" style={{ backgroundColor: color }} />
-                            <div
-                              className="trip-info"
-                              onClick={() => toggleTrip(trip.id)}
-                              style={{ cursor: 'pointer' }}
-                            >
-                              <div className="trip-title">
-                                {trip.label ?? `Trip ${i + 1} · ${TRANSPORT_MODE_LABELS[trip.activity]}`}
-                              </div>
+                            <div className="trip-info">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  className="text-input"
+                                  autoFocus
+                                  maxLength={36}
+                                  style={{ padding: '3px 6px', fontSize: 11 }}
+                                  value={tripLabelOverrides[trip.id] ?? trip.label ?? ''}
+                                  placeholder={`Trip ${i + 1} · ${TRANSPORT_MODE_LABELS[trip.activity]}`}
+                                  onChange={(e) =>
+                                    setTripLabelOverrides((prev) => ({
+                                      ...prev,
+                                      [trip.id]: e.target.value,
+                                    }))
+                                  }
+                                  onBlur={() => setEditingTripId(null)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === 'Escape') {
+                                      setEditingTripId(null);
+                                    }
+                                  }}
+                                />
+                              ) : (
+                                <div
+                                  className="trip-title"
+                                  onClick={() => toggleTrip(trip.id)}
+                                  style={{ cursor: 'pointer' }}
+                                >
+                                  {displayLabel}
+                                </div>
+                              )}
                               <div className="trip-sub">
                                 {formatMonthDay(trip.startTime)} · {formatKm(trip.distanceKm)} km ·{' '}
                                 {trip.activity}
                               </div>
                             </div>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ padding: '4px 5px' }}
+                              title="Rename trip"
+                              aria-label={`Rename ${displayLabel}`}
+                              onClick={() => setEditingTripId(isEditing ? null : trip.id)}
+                            >
+                              <Pencil size={11} />
+                            </button>
                             {hasCustomPhoto ? (
                               <button
                                 type="button"
@@ -1390,6 +1456,63 @@ export function App() {
             {/* ---------- TAB: EXPORT ---------- */}
             {activeTab === 'export' && (
               <>
+                <div className="section-card">
+                  <div className="section-title">1-Click Platform Presets</div>
+                  <div className="grid-3">
+                    <button
+                      type="button"
+                      className="option-tile"
+                      onClick={() => {
+                        setSelectedFormat('mp4');
+                        setSettings((p) => ({
+                          ...p,
+                          aspectRatio: '9:16',
+                          resolution: '720p',
+                          fps: 30,
+                          durationSec: 28,
+                        }));
+                      }}
+                    >
+                      WhatsApp
+                      <span className="option-sub">9:16 · 720p · 28s</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="option-tile"
+                      onClick={() => {
+                        setSelectedFormat('mp4');
+                        setSettings((p) => ({
+                          ...p,
+                          aspectRatio: '9:16',
+                          resolution: '1080p',
+                          fps: 30,
+                          durationSec: 28,
+                        }));
+                      }}
+                    >
+                      IG Reel
+                      <span className="option-sub">9:16 · 1080p · 28s</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="option-tile"
+                      onClick={() => {
+                        setSelectedFormat('mp4');
+                        setSettings((p) => ({
+                          ...p,
+                          aspectRatio: '16:9',
+                          resolution: '1080p',
+                          fps: 60,
+                          durationSec: 35,
+                        }));
+                      }}
+                    >
+                      YouTube
+                      <span className="option-sub">16:9 · 1080p · 60fps</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="section-card">
                   <div className="section-title">Export Format</div>
                   <div className="grid-2">
