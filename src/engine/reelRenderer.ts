@@ -599,6 +599,119 @@ function drawSafeZoneGuide(ctx: CanvasRenderingContext2D, width: number, height:
   ctx.restore();
 }
 
+function drawModeIcon(
+  ctx: CanvasRenderingContext2D,
+  activity: ActivityKind,
+  cx: number,
+  cy: number,
+  r: number,
+  color: string
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = Math.max(1.5, r * 0.22);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (activity === 'FLIGHT') {
+    // Crisp tilted airplane vector
+    ctx.rotate(-0.45);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.95, 0);
+    ctx.lineTo(r * 0.95, 0);
+    ctx.moveTo(-r * 0.05, 0);
+    ctx.lineTo(-r * 0.45, -r * 0.78);
+    ctx.lineTo(-r * 0.15, -r * 0.78);
+    ctx.lineTo(r * 0.35, 0);
+    ctx.moveTo(-r * 0.05, 0);
+    ctx.lineTo(-r * 0.45, r * 0.78);
+    ctx.lineTo(-r * 0.15, r * 0.78);
+    ctx.lineTo(r * 0.35, 0);
+    ctx.moveTo(-r * 0.65, 0);
+    ctx.lineTo(-r * 0.95, -r * 0.42);
+    ctx.moveTo(-r * 0.65, 0);
+    ctx.lineTo(-r * 0.95, r * 0.42);
+    ctx.stroke();
+  } else if (activity === 'TRAIN') {
+    // Front train silhouette
+    roundRectPath(ctx, -r * 0.58, -r * 0.78, r * 1.16, r * 1.25, r * 0.28);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.35, -r * 0.22);
+    ctx.lineTo(r * 0.35, -r * 0.22);
+    ctx.moveTo(-r * 0.38, r * 0.47);
+    ctx.lineTo(-r * 0.6, r * 0.82);
+    ctx.moveTo(r * 0.38, r * 0.47);
+    ctx.lineTo(r * 0.6, r * 0.82);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-r * 0.24, r * 0.18, r * 0.12, 0, Math.PI * 2);
+    ctx.arc(r * 0.24, r * 0.18, r * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (activity === 'DRIVE' || activity === 'TRANSIT') {
+    // Car silhouette
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.82, r * 0.25);
+    ctx.lineTo(-r * 0.6, -r * 0.38);
+    ctx.lineTo(r * 0.48, -r * 0.38);
+    ctx.lineTo(r * 0.82, r * 0.1);
+    ctx.lineTo(r * 0.82, r * 0.45);
+    ctx.lineTo(-r * 0.82, r * 0.45);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-r * 0.44, r * 0.52, r * 0.18, 0, Math.PI * 2);
+    ctx.arc(r * 0.44, r * 0.52, r * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (activity === 'CYCLE' || activity === 'MOTORCYCLE') {
+    // Two wheels + frame
+    ctx.beginPath();
+    ctx.arc(-r * 0.5, r * 0.32, r * 0.34, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(r * 0.5, r * 0.32, r * 0.34, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.5, r * 0.32);
+    ctx.lineTo(0, -r * 0.22);
+    ctx.lineTo(r * 0.5, r * 0.32);
+    ctx.moveTo(0, -r * 0.22);
+    ctx.lineTo(r * 0.32, -r * 0.55);
+    ctx.stroke();
+  } else if (activity === 'WALK') {
+    // Walking person icon
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.55, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.28);
+    ctx.lineTo(0, r * 0.25);
+    ctx.moveTo(-r * 0.42, r * 0.05);
+    ctx.lineTo(0, -r * 0.18);
+    ctx.lineTo(r * 0.42, r * 0.12);
+    ctx.moveTo(0, r * 0.25);
+    ctx.lineTo(-r * 0.38, r * 0.8);
+    ctx.moveTo(0, r * 0.25);
+    ctx.lineTo(r * 0.38, r * 0.8);
+    ctx.stroke();
+  } else {
+    // Compass / ferry / general journey dot ring
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.22, r * 0.22);
+    ctx.lineTo(r * 0.32, -r * 0.32);
+    ctx.lineTo(r * 0.12, r * 0.12);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
 function drawHud(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -667,29 +780,40 @@ function drawHud(
   ctx.font = `800 ${titleFontSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
   ctx.fillText(yearText, padX + scale * 34, topY + scale * (isVertical ? 40 : 34));
 
-  // --- TOP-RIGHT (subtle privacy / mode badge if space) ---
-  if (!isVertical) {
-    const modeLabel =
-      state.inZoomOut ? 'FULL YEAR OVERVIEW' : TRANSPORT_MODE_LABELS[state.activeActivity].toUpperCase();
-    ctx.font = `700 ${Math.round(scale * 16)}px system-ui, -apple-system, sans-serif`;
+  // --- TOP-RIGHT: Travel Mode Vector Icon + Label Pill (shown on ALL aspect ratios incl. 9:16!) ---
+  {
+    const modeLabel = state.inZoomOut
+      ? 'ALL TRIPS'
+      : TRANSPORT_MODE_LABELS[state.activeActivity].toUpperCase();
+    const pillFontSize = Math.round(scale * (isVertical ? 19 : 16));
+    ctx.font = `800 ${pillFontSize}px system-ui, -apple-system, sans-serif`;
     const mw = ctx.measureText(modeLabel).width;
-    const pillW = mw + scale * 40;
-    const pillH = scale * 42;
+    const iconBox = scale * (isVertical ? 30 : 24);
+    const pillW = mw + iconBox + scale * (isVertical ? 40 : 34);
+    const pillH = scale * (isVertical ? 54 : 44);
     const pillX = width - padX - pillW;
-    roundRectPath(ctx, pillX, topY, pillW, pillH, pillH / 2);
+    const pillY = topY + (isVertical ? (headerCardH - pillH) / 2 : 0);
+
+    roundRectPath(ctx, pillX, pillY, pillW, pillH, pillH / 2);
     ctx.fillStyle = cardBg;
     ctx.fill();
     ctx.strokeStyle = cardBorder;
+    ctx.lineWidth = Math.max(1, scale * 1.6);
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.arc(pillX + scale * 20, topY + pillH / 2, scale * 5, 0, Math.PI * 2);
-    ctx.fillStyle = accentColor;
-    ctx.fill();
+    drawModeIcon(
+      ctx,
+      state.inZoomOut ? 'TRIP' : state.activeActivity,
+      pillX + scale * (isVertical ? 28 : 24),
+      pillY + pillH / 2,
+      scale * (isVertical ? 12 : 10),
+      accentColor
+    );
 
+    ctx.textAlign = 'left';
     ctx.fillStyle = textPrimary;
     ctx.textBaseline = 'middle';
-    ctx.fillText(modeLabel, pillX + scale * 32, topY + pillH / 2 + 1);
+    ctx.fillText(modeLabel, pillX + iconBox + scale * (isVertical ? 22 : 18), pillY + pillH / 2 + 0.5);
   }
 
   // --- BOTTOM-LEFT HUD: Live Odometer, Date, Trip Counter & Progress ---

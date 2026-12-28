@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ClipboardPaste,
   Crosshair,
   Database,
   Download,
   EyeOff,
   FileJson,
   Film,
+  Github,
   HelpCircle,
   Image as ImageIcon,
   ListChecks,
@@ -16,6 +18,7 @@ import {
   Pause,
   Pencil,
   Play,
+  Plus,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -35,6 +38,7 @@ import {
   TRANSPORT_MODE_LABELS,
 } from './config/styles';
 import { createSyntheticDemoData } from './data/demoRoute';
+import { POPULAR_CITIES } from './data/popularCities';
 import { runExportJob, type ExportProgressUpdate, type ExportResult } from './engine/exportEngine';
 import {
   buildTimelinePlan,
@@ -45,15 +49,23 @@ import {
 import { LandmarkService } from './engine/landmarkService';
 import { TileEngine } from './engine/tileEngine';
 import type {
+  ActivityKind,
   AudioTrackInfo,
   ExportFormat,
   ParsedTimelineResult,
   ReelSettings,
   ResolutionTier,
+  Trip,
   WorkerResponseMessage,
 } from './types/timeline';
 import { trackExportCompleted, trackTimelineLoaded } from './utils/analytics';
-import { formatBytes, formatKm, formatMonthDay } from './utils/geo';
+import {
+  buildCumulativeDistances,
+  formatBytes,
+  formatKm,
+  formatMonthDay,
+  interpolateArcPoints,
+} from './utils/geo';
 import { applyHomeMask, detectMostVisitedCoord } from './utils/privacy';
 
 type InspectorTab = 'data' | 'style' | 'privacy' | 'trips' | 'export';
@@ -63,6 +75,7 @@ const INITIAL_DEMO = createSyntheticDemoData(2026);
 const DEFAULT_SETTINGS: ReelSettings = {
   selectedYear: INITIAL_DEMO.stats.years[0],
   customTitle: '',
+  exportFileName: '',
   dateFrom: '',
   dateTo: '',
   minDistanceKm: 1,
@@ -104,6 +117,15 @@ export function App() {
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [isPickingHome, setIsPickingHome] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+
+  // Alternative import methods (Paste JSON / Manual Trip Builder)
+  const [importMode, setImportMode] = useState<'none' | 'paste' | 'manual'>('none');
+  const [pastedJson, setPastedJson] = useState('');
+  const [manualFromIdx, setManualFromIdx] = useState(0); // Hyderabad
+  const [manualToIdx, setManualToIdx] = useState(1); // Bengaluru
+  const [manualDate, setManualDate] = useState('2026-05-15');
+  const [manualMode, setManualMode] = useState<ActivityKind>('TRAIN');
+  const [manualLabel, setManualLabel] = useState('');
 
   // Worker parsing state
   const [isParsing, setIsParsing] = useState(false);
@@ -333,73 +355,216 @@ export function App() {
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, [landmarkService, tileEngine]);
 
-  const handleParseFile = useCallback((file: File) => {
-    setParseError(null);
-    setExportResult(null);
-    setExportError(null);
-    setIsParsing(true);
-    setParseProgress(2);
-    setParseDetail(`Starting local worker for ${file.name}…`);
+  const parseSingleFileAsync = useCallback((file: File, labelPrefix?: string): Promise<ParsedTimelineResult> => {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('./workers/timelineParser.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      workerRef.current = worker;
 
-    workerRef.current?.terminate();
-    const worker = new Worker(new URL('./workers/timelineParser.worker.ts', import.meta.url), {
-      type: 'module',
+      worker.onmessage = (ev: MessageEvent<WorkerResponseMessage>) => {
+        const msg = ev.data;
+        if (msg.type === 'PROGRESS') {
+          setParseProgress(msg.progress);
+          setParseDetail(labelPrefix ? `${labelPrefix}: ${msg.detail}` : msg.detail);
+        } else if (msg.type === 'RESULT') {
+          worker.terminate();
+          if (workerRef.current === worker) workerRef.current = null;
+          resolve(msg.payload);
+        } else if (msg.type === 'ERROR') {
+          worker.terminate();
+          if (workerRef.current === worker) workerRef.current = null;
+          reject(new Error(msg.message));
+        }
+      };
+
+      worker.onerror = () => {
+        worker.terminate();
+        if (workerRef.current === worker) workerRef.current = null;
+        reject(new Error('Web Worker failed to initialize. Please try a different browser or file.'));
+      };
+
+      worker.postMessage({ type: 'PARSE_FILE', file });
     });
-    workerRef.current = worker;
-
-    worker.onmessage = (ev: MessageEvent<WorkerResponseMessage>) => {
-      const msg = ev.data;
-      if (msg.type === 'PROGRESS') {
-        setParseProgress(msg.progress);
-        setParseDetail(msg.detail);
-      } else if (msg.type === 'RESULT') {
-        setIsParsing(false);
-        setTimelineData(msg.payload);
-        setIsDemo(false);
-        setExcludedTripIds(new Set());
-        setTripLabelOverrides({});
-        setEditingTripId(null);
-
-        const bestYear = msg.payload.stats.years[0] ?? new Date().getFullYear();
-        const yearTrips = msg.payload.trips.filter((t) => t.year === bestYear);
-        const autoHome = detectMostVisitedCoord(yearTrips);
-
-        setSettings((prev) => ({
-          ...prev,
-          selectedYear: bestYear,
-          dateFrom: '',
-          dateTo: '',
-          // Privacy-first default: keep landmark lookup OFF for personal files until user opts in
-          showLandmarks: false,
-          homeMask: {
-            ...prev.homeMask,
-            center: prev.homeMask.center ?? autoHome,
-            autoDetected: Boolean(autoHome && !prev.homeMask.center),
-          },
-        }));
-        progressRef.current = 0;
-        setProgress(0);
-        setIsPlaying(true);
-        trackTimelineLoaded('user_file');
-        worker.terminate();
-        workerRef.current = null;
-      } else if (msg.type === 'ERROR') {
-        setIsParsing(false);
-        setParseError(msg.message);
-        worker.terminate();
-        workerRef.current = null;
-      }
-    };
-
-    worker.onerror = () => {
-      setIsParsing(false);
-      setParseError('Web Worker failed to initialize. Please try a different browser or file.');
-      worker.terminate();
-      workerRef.current = null;
-    };
-
-    worker.postMessage({ type: 'PARSE_FILE', file });
   }, []);
+
+  const applyParsedTimeline = useCallback((payload: ParsedTimelineResult) => {
+    setTimelineData(payload);
+    setIsDemo(false);
+    setExcludedTripIds(new Set());
+    setTripLabelOverrides({});
+    setEditingTripId(null);
+
+    const bestYear = payload.stats.years[0] ?? new Date().getFullYear();
+    const yearTrips = payload.trips.filter((t) => t.year === bestYear);
+    const autoHome = detectMostVisitedCoord(yearTrips);
+
+    setSettings((prev) => ({
+      ...prev,
+      selectedYear: bestYear,
+      dateFrom: '',
+      dateTo: '',
+      // Privacy-first default: keep landmark lookup OFF for personal files until user opts in
+      showLandmarks: false,
+      homeMask: {
+        ...prev.homeMask,
+        center: prev.homeMask.center ?? autoHome,
+        autoDetected: Boolean(autoHome && !prev.homeMask.center),
+      },
+    }));
+    progressRef.current = 0;
+    setProgress(0);
+    setIsPlaying(true);
+    trackTimelineLoaded('user_file');
+  }, []);
+
+  const handleParseFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+
+      setParseError(null);
+      setExportResult(null);
+      setExportError(null);
+      setIsParsing(true);
+      setParseProgress(2);
+      setParseDetail(
+        list.length === 1
+          ? `Starting local worker for ${list[0].name}…`
+          : `Merging ${list.length} timeline files locally…`
+      );
+
+      workerRef.current?.terminate();
+      workerRef.current = null;
+
+      try {
+        if (list.length === 1) {
+          const result = await parseSingleFileAsync(list[0]);
+          applyParsedTimeline(result);
+        } else {
+          const allTrips: Trip[] = [];
+          let totalBytes = 0;
+          let totalPoints = 0;
+          let totalDurationMs = 0;
+
+          for (let i = 0; i < list.length; i++) {
+            const f = list[i];
+            const res = await parseSingleFileAsync(f, `File ${i + 1}/${list.length}`);
+            allTrips.push(...res.trips.map((t, idx) => ({ ...t, id: `m${i}-${idx}-${t.id}` })));
+            totalBytes += res.stats.fileSizeBytes;
+            totalPoints += res.stats.totalPointsRead;
+            totalDurationMs += res.stats.parseDurationMs;
+          }
+
+          allTrips.sort((a, b) => a.startTime - b.startTime);
+          const yearCounter = new Map<number, number>();
+          const recolored = allTrips.map((t) => {
+            const c = yearCounter.get(t.year) ?? 0;
+            yearCounter.set(t.year, c + 1);
+            return { ...t, colorIndex: c };
+          });
+          const years = Array.from(new Set(recolored.map((t) => t.year))).sort((a, b) => b - a);
+
+          applyParsedTimeline({
+            trips: recolored,
+            stats: {
+              fileName: `${list.length} merged JSON files`,
+              fileSizeBytes: totalBytes,
+              schema: 'mixed',
+              totalPointsRead: totalPoints,
+              totalTripsExtracted: recolored.length,
+              years,
+              parseDurationMs: totalDurationMs,
+            },
+          });
+        }
+      } catch (err) {
+        setParseError(err instanceof Error ? err.message : 'Could not parse file(s).');
+      } finally {
+        setIsParsing(false);
+      }
+    },
+    [applyParsedTimeline, parseSingleFileAsync]
+  );
+
+  const handleLoadPastedJson = useCallback(() => {
+    const trimmed = pastedJson.trim();
+    if (!trimmed) {
+      setParseError('Paste valid Timeline JSON text first.');
+      return;
+    }
+    const blob = new Blob([trimmed], { type: 'application/json' });
+    const file = new File([blob], 'pasted-timeline.json', { type: 'application/json' });
+    void handleParseFiles([file]);
+    setPastedJson('');
+    setImportMode('none');
+  }, [handleParseFiles, pastedJson]);
+
+  const handleAddManualTrip = useCallback(() => {
+    const fromCity = POPULAR_CITIES[manualFromIdx];
+    const toCity = POPULAR_CITIES[manualToIdx];
+    if (!fromCity || !toCity || fromCity.name === toCity.name) {
+      setParseError('Choose two different cities for your manual trip.');
+      return;
+    }
+    setParseError(null);
+    const startMs = Date.parse(`${manualDate}T09:00:00`) || Date.now();
+    const endMs = startMs + 4 * 3600 * 1000;
+    const year = new Date(startMs).getFullYear();
+
+    const points = interpolateArcPoints(
+      { lat: fromCity.lat, lng: fromCity.lng, time: startMs },
+      { lat: toCity.lat, lng: toCity.lng, time: endMs },
+      24,
+      manualMode === 'FLIGHT' ? 0.14 : 0.04
+    );
+    const cumDistKm = buildCumulativeDistances(points);
+    const distanceKm = cumDistKm[cumDistKm.length - 1] ?? 0;
+
+    setTimelineData((prev) => {
+      const baseTrips = isDemo ? [] : prev.trips;
+      const newTrip: Trip = {
+        id: `manual-${Date.now()}`,
+        year,
+        startTime: startMs,
+        endTime: endMs,
+        distanceKm,
+        points,
+        cumDistKm,
+        activity: manualMode,
+        label: manualLabel.trim() || `${fromCity.name.split(',')[0]} → ${toCity.name.split(',')[0]}`,
+        colorIndex: baseTrips.length,
+        isDemo: false,
+      };
+      const merged = [...baseTrips, newTrip].sort((a, b) => a.startTime - b.startTime);
+      const years = Array.from(new Set(merged.map((t) => t.year))).sort((a, b) => b - a);
+      return {
+        trips: merged,
+        stats: {
+          fileName: 'Manual Route Builder',
+          fileSizeBytes: 0,
+          schema: 'mixed',
+          totalPointsRead: merged.reduce((s, t) => s + t.points.length, 0),
+          totalTripsExtracted: merged.length,
+          years,
+          parseDurationMs: 0,
+        },
+      };
+    });
+
+    setIsDemo(false);
+    setManualLabel('');
+    setSettings((prev) => ({
+      ...prev,
+      selectedYear: year,
+      minDistanceKm: 0,
+      dateFrom: '',
+      dateTo: '',
+    }));
+    progressRef.current = 0;
+    setProgress(0);
+    setIsPlaying(true);
+  }, [isDemo, manualDate, manualFromIdx, manualLabel, manualMode, manualToIdx]);
 
   const handleAudioFile = useCallback(async (file: File) => {
     setAudioError(null);
@@ -556,6 +721,16 @@ export function App() {
           <span className="trust-pill" title="All processing runs in local browser RAM">
             <ShieldCheck size={13} /> 100% Local · Zero Uploads
           </span>
+          <a
+            href="https://github.com/surendrary123/timeline-reel-studio"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm"
+            style={{ textDecoration: 'none' }}
+            title="View open-source code on GitHub"
+          >
+            <Github size={13} /> GitHub
+          </a>
           <button className="btn btn-sm" onClick={() => setShowGuideModal(true)}>
             <HelpCircle size={13} /> Export Guide
           </button>
@@ -728,28 +903,147 @@ export function App() {
                   onDrop={(e) => {
                     e.preventDefault();
                     setIsDragOver(false);
-                    const file = e.dataTransfer.files[0];
-                    if (file) handleParseFile(file);
+                    if (e.dataTransfer.files.length > 0) {
+                      void handleParseFiles(e.dataTransfer.files);
+                    }
                   }}
                 >
                   <Upload size={22} color="#00f5d4" />
-                  <div className="dropzone-title">Drop Google Timeline.json here</div>
+                  <div className="dropzone-title">Drop Google Timeline.json file(s) here</div>
                   <div className="dropzone-sub">
-                    Supports modern <strong>semanticSegments</strong>, legacy{' '}
-                    <strong>timelineObjects</strong>, and raw <strong>locations</strong> (up to
-                    150+ MB via Web Worker).
+                    Supports single or <strong>multiple monthly Takeout files</strong>{' '}
+                    (<code>semanticSegments</code>, <code>timelineObjects</code>, raw{' '}
+                    <code>locations</code>).
                   </div>
                   <input
                     ref={fileInputRef}
                     type="file"
+                    multiple
                     accept=".json,application/json"
                     className="hidden-input"
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleParseFile(f);
+                      if (e.target.files && e.target.files.length > 0) {
+                        void handleParseFiles(e.target.files);
+                      }
                     }}
                   />
                 </div>
+
+                <div className="grid-2">
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${importMode === 'paste' ? 'btn-primary' : ''}`}
+                    onClick={() => setImportMode(importMode === 'paste' ? 'none' : 'paste')}
+                  >
+                    <ClipboardPaste size={13} /> Paste JSON
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${importMode === 'manual' ? 'btn-primary' : ''}`}
+                    onClick={() => setImportMode(importMode === 'manual' ? 'none' : 'manual')}
+                  >
+                    <Plus size={13} /> Manual Trip
+                  </button>
+                </div>
+
+                {importMode === 'paste' && (
+                  <div className="section-card">
+                    <div className="section-title">Paste Timeline JSON</div>
+                    <textarea
+                      className="text-input"
+                      rows={4}
+                      placeholder='Paste {"semanticSegments": [...]} or {"timelineObjects": [...]} here'
+                      value={pastedJson}
+                      onChange={(e) => setPastedJson(e.target.value)}
+                      style={{ resize: 'vertical', fontFamily: 'var(--font-mono)', fontSize: 11 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleLoadPastedJson}
+                    >
+                      Load Pasted JSON Locally
+                    </button>
+                  </div>
+                )}
+
+                {importMode === 'manual' && (
+                  <div className="section-card">
+                    <div className="section-title">Manual Trip Builder (No File Needed)</div>
+                    <div className="grid-2">
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="manual-from">From</label>
+                        <select
+                          id="manual-from"
+                          className="select-input"
+                          value={manualFromIdx}
+                          onChange={(e) => setManualFromIdx(Number(e.target.value))}
+                        >
+                          {POPULAR_CITIES.map((c, idx) => (
+                            <option key={c.name} value={idx}>{c.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="manual-to">To</label>
+                        <select
+                          id="manual-to"
+                          className="select-input"
+                          value={manualToIdx}
+                          onChange={(e) => setManualToIdx(Number(e.target.value))}
+                        >
+                          {POPULAR_CITIES.map((c, idx) => (
+                            <option key={c.name} value={idx}>{c.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid-2">
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="manual-date">Date</label>
+                        <input
+                          id="manual-date"
+                          type="date"
+                          className="text-input"
+                          value={manualDate}
+                          onChange={(e) => setManualDate(e.target.value)}
+                        />
+                      </div>
+                      <div className="field-group">
+                        <label className="field-label" htmlFor="manual-mode">Travel Mode</label>
+                        <select
+                          id="manual-mode"
+                          className="select-input"
+                          value={manualMode}
+                          onChange={(e) => setManualMode(e.target.value as ActivityKind)}
+                        >
+                          {(['TRAIN', 'DRIVE', 'FLIGHT', 'MOTORCYCLE', 'CYCLE', 'WALK', 'FERRY'] as const).map(
+                            (k) => (
+                              <option key={k} value={k}>
+                                {TRANSPORT_MODE_LABELS[k]}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      className="text-input"
+                      maxLength={36}
+                      placeholder="Optional trip name (e.g. Weekend Escape)"
+                      value={manualLabel}
+                      onChange={(e) => setManualLabel(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleAddManualTrip}
+                    >
+                      <Plus size={13} /> Add Trip to Reel
+                    </button>
+                  </div>
+                )}
 
                 <div className="privacy-badge-box">
                   <ShieldCheck size={15} style={{ flexShrink: 0, marginTop: 1 }} />
@@ -1643,6 +1937,34 @@ export function App() {
                     {audioError && <div className="notice-box error">{audioError}</div>}
                   </div>
                 )}
+
+                <div className="section-card">
+                  <div className="section-title">Output File Name</div>
+                  <div className="field-group">
+                    <input
+                      type="text"
+                      className="text-input"
+                      maxLength={64}
+                      placeholder={`timeline-reel-${isDemo ? 'demo' : 'timeline'}-${settings.selectedYear}-${settings.aspectRatio.replace(':', 'x')}`}
+                      value={settings.exportFileName}
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, exportFileName: e.target.value }))
+                      }
+                      aria-label="Output export file name"
+                    />
+                    <div style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                      Downloads as:{' '}
+                      {(settings.exportFileName.trim()
+                        ? settings.exportFileName
+                            .trim()
+                            .replace(/\.[a-z0-9]{2,7}$/i, '')
+                            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
+                            .replace(/\s+/g, '-')
+                        : `timeline-reel-${isDemo ? 'demo' : 'timeline'}-${settings.selectedYear}-${settings.aspectRatio.replace(':', 'x')}`)}
+                      .{selectedFormat}
+                    </div>
+                  </div>
+                </div>
 
                 <div className="section-card">
                   {!isExporting ? (

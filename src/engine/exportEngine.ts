@@ -44,7 +44,20 @@ export interface ExportJobParams {
   onProgress: (update: ExportProgressUpdate) => void;
 }
 
+function sanitizeFileBase(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\.[a-z0-9]{2,7}$/i, '') // strip accidental extension typed by user
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 64);
+}
+
 function makeBaseFileName(settings: ReelSettings, isDemo: boolean): string {
+  const custom = sanitizeFileBase(settings.exportFileName ?? '');
+  if (custom) return custom;
   const ratioSlug = settings.aspectRatio.replace(':', 'x');
   const tag = isDemo ? 'demo' : 'timeline';
   return `timeline-reel-${tag}-${settings.selectedYear}-${ratioSlug}`;
