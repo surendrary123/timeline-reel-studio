@@ -47,6 +47,7 @@ import {
   screenPointToLatLng,
 } from './engine/reelRenderer';
 import { LandmarkService } from './engine/landmarkService';
+import { PlaceNameService } from './engine/placeNameService';
 import { TileEngine } from './engine/tileEngine';
 import type {
   ActivityKind,
@@ -161,6 +162,17 @@ export function App() {
   const pendingPhotoTripRef = useRef<typeof activeTrips[number] | null>(null);
   const tileRedrawFlagRef = useRef(false);
   const [landmarksLoadedCount, setLandmarksLoadedCount] = useState(0);
+  const [placesLoadedCount, setPlacesLoadedCount] = useState(0);
+  const [toast, setToast] = useState<{ kind: 'success' | 'info' | 'error'; text: string } | null>(
+    null
+  );
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((text: string, kind: 'success' | 'info' | 'error' = 'success') => {
+    setToast({ kind, text });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
+  }, []);
 
   const tileEngine = useMemo(
     () =>
@@ -170,13 +182,18 @@ export function App() {
     []
   );
 
+  const placeNameService = useMemo(
+    () =>
+      new PlaceNameService(() => {
+        setPlacesLoadedCount((prev) => prev + 1);
+      }),
+    []
+  );
+
   const landmarkService = useMemo(
     () =>
       new LandmarkService(() => {
-        setLandmarksLoadedCount((prev) => {
-          const next = prev + 1;
-          return next;
-        });
+        setLandmarksLoadedCount((prev) => prev + 1);
       }),
     []
   );
@@ -194,6 +211,8 @@ export function App() {
       exportAbortRef.current?.abort();
       tileEngine.clear();
       landmarkService.clear();
+      placeNameService.clear();
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
     window.addEventListener('beforeunload', clearMemoryOnUnload);
     window.addEventListener('pagehide', clearMemoryOnUnload);
@@ -202,7 +221,7 @@ export function App() {
       window.removeEventListener('pagehide', clearMemoryOnUnload);
       clearMemoryOnUnload();
     };
-  }, [landmarkService, tileEngine]);
+  }, [landmarkService, placeNameService, tileEngine]);
 
   // Filter trips by year, date range, and min distance
   const yearFilteredTrips = useMemo(() => {
@@ -261,13 +280,24 @@ export function App() {
     progressRef.current = progress;
   }, [progress]);
 
-  // Politely prefetch copyright-cleared Wikimedia landmark photos when enabled
+  // Politely prefetch town/village names + copyright-cleared Wikimedia landmark photos when enabled
   useEffect(() => {
     if (!settings.showLandmarks || activeTrips.length === 0) return;
-    void landmarkService.prefetchTrips(activeTrips, settings.homeMask, 14).then(() => {
+    let cancelled = false;
+    void (async () => {
+      await placeNameService.prefetchTrips(activeTrips, settings.homeMask, 24);
+      if (cancelled) return;
+      setPlacesLoadedCount(placeNameService.getLoadedCount());
+      await landmarkService.prefetchTrips(activeTrips, settings.homeMask, 16, (t) =>
+        placeNameService.getDestinationName(t)
+      );
+      if (cancelled) return;
       setLandmarksLoadedCount(landmarkService.getLoadedCount());
-    });
-  }, [activeTrips, landmarkService, settings.homeMask, settings.showLandmarks]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTrips, landmarkService, placeNameService, settings.homeMask, settings.showLandmarks]);
 
   // Latest frame state ref for click-to-pick Home Mask coordinate
   const lastCamRef = useRef(plan.overviewCamera);
@@ -306,6 +336,7 @@ export function App() {
             height: previewDims.height,
             tileEngine,
             landmarkService,
+            placeNameService,
             plan,
             settings,
             progress: progressRef.current,
@@ -323,7 +354,7 @@ export function App() {
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [activeTrips.length, isDemo, isExporting, landmarkService, plan, previewDims.height, previewDims.width, settings, tileEngine]);
+  }, [activeTrips.length, isDemo, isExporting, landmarkService, placeNameService, plan, previewDims.height, previewDims.width, settings, tileEngine]);
 
   const handleResetAll = useCallback(() => {
     workerRef.current?.terminate();
@@ -331,7 +362,10 @@ export function App() {
     exportAbortRef.current?.abort();
     tileEngine.clear();
     landmarkService.clear();
+    placeNameService.clear();
     setLandmarksLoadedCount(0);
+    setPlacesLoadedCount(0);
+    showToast('Cleared all timeline data from browser RAM.', 'info');
 
     const freshDemo = createSyntheticDemoData(2026);
     setTimelineData(freshDemo);
@@ -353,7 +387,7 @@ export function App() {
     setProgress(0);
     setIsPlaying(true);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [landmarkService, tileEngine]);
+  }, [landmarkService, placeNameService, showToast, tileEngine]);
 
   const parseSingleFileAsync = useCallback((file: File, labelPrefix?: string): Promise<ParsedTimelineResult> => {
     return new Promise((resolve, reject) => {
@@ -388,35 +422,54 @@ export function App() {
     });
   }, []);
 
-  const applyParsedTimeline = useCallback((payload: ParsedTimelineResult) => {
-    setTimelineData(payload);
-    setIsDemo(false);
-    setExcludedTripIds(new Set());
-    setTripLabelOverrides({});
-    setEditingTripId(null);
+  const applyParsedTimeline = useCallback(
+    (payload: ParsedTimelineResult) => {
+      setTimelineData(payload);
+      setIsDemo(false);
+      setExcludedTripIds(new Set());
+      setTripLabelOverrides({});
+      setEditingTripId(null);
 
-    const bestYear = payload.stats.years[0] ?? new Date().getFullYear();
-    const yearTrips = payload.trips.filter((t) => t.year === bestYear);
-    const autoHome = detectMostVisitedCoord(yearTrips);
+      const bestYear = payload.stats.years[0] ?? new Date().getFullYear();
+      const yearTrips = payload.trips.filter((t) => t.year === bestYear);
+      const autoHome = detectMostVisitedCoord(yearTrips);
 
-    setSettings((prev) => ({
-      ...prev,
-      selectedYear: bestYear,
-      dateFrom: '',
-      dateTo: '',
-      // Privacy-first default: keep landmark lookup OFF for personal files until user opts in
-      showLandmarks: false,
-      homeMask: {
-        ...prev.homeMask,
-        center: prev.homeMask.center ?? autoHome,
-        autoDetected: Boolean(autoHome && !prev.homeMask.center),
-      },
-    }));
-    progressRef.current = 0;
-    setProgress(0);
-    setIsPlaying(true);
-    trackTimelineLoaded('user_file');
-  }, []);
+      // Smart pacing: if a personal year has dozens of trips, auto-raise minDistanceKm
+      // so the reel highlights meaningful journeys at a calm, readable pace instead of flickering!
+      let smartMinKm = 1;
+      if (yearTrips.length > 28) {
+        const sortedDists = yearTrips.map((t) => t.distanceKm).sort((a, b) => b - a);
+        const targetIdx = Math.min(sortedDists.length - 1, 20);
+        smartMinKm = Math.max(2, Math.min(100, Math.round(sortedDists[targetIdx])));
+      }
+      const shownCount = yearTrips.filter((t) => t.distanceKm >= smartMinKm).length;
+      const smartDuration = Math.min(90, Math.max(28, Math.round(shownCount * 2.8)));
+
+      setSettings((prev) => ({
+        ...prev,
+        selectedYear: bestYear,
+        minDistanceKm: smartMinKm,
+        durationSec: smartDuration,
+        dateFrom: '',
+        dateTo: '',
+        // Privacy-first default: keep external lookups OFF for personal files until user clicks Enable
+        showLandmarks: false,
+        homeMask: {
+          ...prev.homeMask,
+          center: prev.homeMask.center ?? autoHome,
+          autoDetected: Boolean(autoHome && !prev.homeMask.center),
+        },
+      }));
+      progressRef.current = 0;
+      setProgress(0);
+      setIsPlaying(true);
+      trackTimelineLoaded('user_file');
+      showToast(
+        `Loaded ${yearTrips.length} trips for ${bestYear} (showing ${shownCount} ≥ ${smartMinKm} km at ${smartDuration}s).`
+      );
+    },
+    [showToast]
+  );
 
   const handleParseFiles = useCallback(
     async (files: FileList | File[]) => {
@@ -479,7 +532,9 @@ export function App() {
           });
         }
       } catch (err) {
-        setParseError(err instanceof Error ? err.message : 'Could not parse file(s).');
+        const msg = err instanceof Error ? err.message : 'Could not parse file(s).';
+        setParseError(msg);
+        showToast(msg, 'error');
       } finally {
         setIsParsing(false);
       }
@@ -504,13 +559,17 @@ export function App() {
     const fromCity = POPULAR_CITIES[manualFromIdx];
     const toCity = POPULAR_CITIES[manualToIdx];
     if (!fromCity || !toCity || fromCity.name === toCity.name) {
-      setParseError('Choose two different cities for your manual trip.');
+      const msg = 'Choose two different cities for your manual trip.';
+      setParseError(msg);
+      showToast(msg, 'error');
       return;
     }
     setParseError(null);
     const startMs = Date.parse(`${manualDate}T09:00:00`) || Date.now();
     const endMs = startMs + 4 * 3600 * 1000;
     const year = new Date(startMs).getFullYear();
+    const tripTitle =
+      manualLabel.trim() || `${fromCity.name.split(',')[0]} → ${toCity.name.split(',')[0]}`;
 
     const points = interpolateArcPoints(
       { lat: fromCity.lat, lng: fromCity.lng, time: startMs },
@@ -521,50 +580,90 @@ export function App() {
     const cumDistKm = buildCumulativeDistances(points);
     const distanceKm = cumDistKm[cumDistKm.length - 1] ?? 0;
 
-    setTimelineData((prev) => {
-      const baseTrips = isDemo ? [] : prev.trips;
-      const newTrip: Trip = {
-        id: `manual-${Date.now()}`,
-        year,
-        startTime: startMs,
-        endTime: endMs,
-        distanceKm,
-        points,
-        cumDistKm,
-        activity: manualMode,
-        label: manualLabel.trim() || `${fromCity.name.split(',')[0]} → ${toCity.name.split(',')[0]}`,
-        colorIndex: baseTrips.length,
-        isDemo: false,
-      };
-      const merged = [...baseTrips, newTrip].sort((a, b) => a.startTime - b.startTime);
-      const years = Array.from(new Set(merged.map((t) => t.year))).sort((a, b) => b - a);
-      return {
-        trips: merged,
-        stats: {
-          fileName: 'Manual Route Builder',
-          fileSizeBytes: 0,
-          schema: 'mixed',
-          totalPointsRead: merged.reduce((s, t) => s + t.points.length, 0),
-          totalTripsExtracted: merged.length,
-          years,
-          parseDurationMs: 0,
-        },
-      };
+    const baseTrips = isDemo ? [] : timelineData.trips;
+    const newTrip: Trip = {
+      id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      year,
+      startTime: startMs,
+      endTime: endMs,
+      distanceKm,
+      points,
+      cumDistKm,
+      activity: manualMode,
+      label: tripTitle,
+      colorIndex: baseTrips.length,
+      isDemo: false,
+    };
+    const merged = [...baseTrips, newTrip].sort((a, b) => a.startTime - b.startTime);
+    const yearTrips = merged.filter((t) => t.year === year);
+    const insertedIdx = yearTrips.findIndex((t) => t.id === newTrip.id);
+    const totalCount = yearTrips.length;
+    const newTripPositionRatio =
+      yearTrips.length > 1 ? Math.max(0, (insertedIdx / yearTrips.length) * 0.82) : 0;
+    const years = Array.from(new Set(merged.map((t) => t.year))).sort((a, b) => b - a);
+
+    setTimelineData({
+      trips: merged,
+      stats: {
+        fileName: 'Manual Route Builder',
+        fileSizeBytes: 0,
+        schema: 'mixed',
+        totalPointsRead: merged.reduce((s, t) => s + t.points.length, 0),
+        totalTripsExtracted: merged.length,
+        years,
+        parseDurationMs: 0,
+      },
     });
 
     setIsDemo(false);
     setManualLabel('');
+    // Auto-chain next leg: From = previous To!
+    setManualFromIdx(manualToIdx);
+    const nextTo = (manualToIdx + 1) % POPULAR_CITIES.length;
+    setManualToIdx(nextTo);
+
+    // Advance date slightly so multiple manual trips stay chronologically ordered
+    const nextDateObj = new Date(startMs + 7 * 24 * 3600 * 1000);
+    setManualDate(nextDateObj.toISOString().slice(0, 10));
+
     setSettings((prev) => ({
       ...prev,
       selectedYear: year,
       minDistanceKm: 0,
       dateFrom: '',
       dateTo: '',
+      showLandmarks: true, // Manual trips use public city centers, zero private coords
     }));
-    progressRef.current = 0;
-    setProgress(0);
+
+    // Jump straight to the newly added trip so user IMMEDIATELY sees it animate!
+    progressRef.current = newTripPositionRatio;
+    setProgress(newTripPositionRatio);
     setIsPlaying(true);
-  }, [isDemo, manualDate, manualFromIdx, manualLabel, manualMode, manualToIdx]);
+    showToast(`Added Trip #${totalCount}: ${tripTitle} (${formatKm(distanceKm)} km)`);
+  }, [isDemo, manualDate, manualFromIdx, manualLabel, manualMode, manualToIdx, showToast, timelineData.trips]);
+
+  const handleRemoveTrip = useCallback(
+    (tripId: string) => {
+      setTimelineData((prev) => {
+        const next = prev.trips.filter((t) => t.id !== tripId);
+        if (next.length === 0) {
+          return createSyntheticDemoData(2026);
+        }
+        const years = Array.from(new Set(next.map((t) => t.year))).sort((a, b) => b - a);
+        return {
+          trips: next,
+          stats: {
+            ...prev.stats,
+            totalTripsExtracted: next.length,
+            years,
+          },
+        };
+      });
+      landmarkService.removeUserPhoto(tripId);
+      showToast('Removed trip from timeline.', 'info');
+    },
+    [landmarkService, showToast]
+  );
 
   const handleAudioFile = useCallback(async (file: File) => {
     setAudioError(null);
@@ -638,12 +737,14 @@ export function App() {
         settings,
         tileEngine,
         landmarkService,
+        placeNameService,
         isDemo,
         audioTrack,
         signal: controller.signal,
         onProgress: (upd) => setExportProgress(upd),
       });
       setExportResult(result);
+      showToast(`Downloaded ${result.fileName} (${formatBytes(result.fileSizeBytes)})`);
       if (
         result.format === 'mp4' ||
         result.format === 'webm' ||
@@ -664,7 +765,7 @@ export function App() {
       setIsExporting(false);
       exportAbortRef.current = null;
     }
-  }, [activeTrips, audioTrack, isDemo, landmarkService, selectedFormat, settings, tileEngine]);
+  }, [activeTrips, audioTrack, isDemo, landmarkService, placeNameService, selectedFormat, settings, showToast, tileEngine]);
 
   const handleCancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -1042,6 +1143,42 @@ export function App() {
                     >
                       <Plus size={13} /> Add Trip to Reel
                     </button>
+                    {!isDemo && timelineData.stats.fileName === 'Manual Route Builder' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
+                        <div className="field-label">
+                          Your Manual Trips ({timelineData.trips.length}):
+                        </div>
+                        {timelineData.trips.map((t, idx) => (
+                          <div
+                            key={t.id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                              padding: '5px 8px',
+                              borderRadius: 6,
+                              background: 'var(--bg-panel)',
+                              border: '1px solid var(--border-subtle)',
+                              fontSize: 11,
+                            }}
+                          >
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              #{idx + 1} {t.label} ({formatKm(t.distanceKm)} km)
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ padding: '2px 4px' }}
+                              title="Remove trip"
+                              onClick={() => handleRemoveTrip(t.id)}
+                            >
+                              <X size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1122,21 +1259,37 @@ export function App() {
                 </div>
 
                 <div className="section-card">
-                  <div className="section-title">Place &amp; Landmark Photos</div>
+                  <div className="section-title">Place Names &amp; Landmark Photos</div>
                   <label className="toggle-row">
-                    <span>Highlight Famous Places (Free CC)</span>
+                    <span>Show Town Names &amp; Free CC Photos</span>
                     <input
                       type="checkbox"
                       checked={settings.showLandmarks}
-                      onChange={(e) =>
-                        setSettings((p) => ({ ...p, showLandmarks: e.target.checked }))
-                      }
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSettings((p) => ({ ...p, showLandmarks: checked }));
+                        if (checked) {
+                          showToast('Fetching town/village names & free CC landmark photos…', 'info');
+                        }
+                      }}
                     />
                   </label>
+                  {!settings.showLandmarks && !isDemo && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        setSettings((p) => ({ ...p, showLandmarks: true }));
+                        showToast('Fetching town/village names & free CC landmark photos…', 'info');
+                      }}
+                    >
+                      <Sparkles size={13} /> Enable Place Names &amp; Photos
+                    </button>
+                  )}
                   <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
                     {settings.showLandmarks
-                      ? `${landmarkService.getLoadedCount()} photo(s) ready (Public Domain / CC via Wikimedia, with author credit). `
-                      : 'Optional & free ($0). Off by default on personal files — turn on to look up nearby landmarks using rounded ~11 km coordinates (Home Mask skipped).'}
+                      ? `${placesLoadedCount} town/place name(s) & ${landmarkService.getLoadedCount()} copyright-cleared photo(s) ready. `
+                      : 'Optional & free ($0). Off by default on personal files — tap Enable to show real town/village names & Wikimedia photos (Home Mask skipped).'}
                     {!settings.showLandmarks && ' You can also attach your own local trip photos privately in the Trips tab.'}
                   </div>
                 </div>
@@ -1394,14 +1547,20 @@ export function App() {
                       <label className="field-label" htmlFor="duration-slider">
                         Animation Duration
                       </label>
-                      <span className="field-value">{settings.durationSec}s</span>
+                      <span className="field-value">
+                        {settings.durationSec}s (≈{' '}
+                        {activeTrips.length > 0
+                          ? ((settings.durationSec * 0.85) / activeTrips.length).toFixed(1)
+                          : '0'}
+                        s / trip)
+                      </span>
                     </div>
                     <input
                       id="duration-slider"
                       type="range"
                       min={10}
-                      max={60}
-                      step={1}
+                      max={120}
+                      step={2}
                       value={settings.durationSec}
                       className="range-input"
                       onChange={(e) =>
@@ -2022,6 +2181,22 @@ export function App() {
 
       <PrivacyModal open={showPrivacyModal} onClose={() => setShowPrivacyModal(false)} />
       <ExportGuideModal open={showGuideModal} onClose={() => setShowGuideModal(false)} />
+
+      {toast && (
+        <div className="toast-container" role="status" aria-live="polite">
+          <div className={`toast ${toast.kind}`}>
+            <span>{toast.text}</span>
+            <button
+              type="button"
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', display: 'grid' }}
+              onClick={() => setToast(null)}
+              aria-label="Dismiss notification"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

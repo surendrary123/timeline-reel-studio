@@ -163,7 +163,11 @@ export class LandmarkService {
     return this.cache.get(this.getKeyForTrip(trip)) ?? null;
   }
 
-  public requestForTrip(trip: Trip, homeMask: HomeMaskConfig): Promise<LandmarkCardData | null> {
+  public requestForTrip(
+    trip: Trip,
+    homeMask: HomeMaskConfig,
+    placeNameHint?: string | null
+  ): Promise<LandmarkCardData | null> {
     const key = this.getKeyForTrip(trip);
     if (this.cache.has(key)) {
       return Promise.resolve(this.cache.get(key) ?? null);
@@ -183,14 +187,19 @@ export class LandmarkService {
       }
     }
 
-    const promise = this.fetchCardForTrip(trip, key).finally(() => {
+    const promise = this.fetchCardForTrip(trip, key, placeNameHint).finally(() => {
       this.inFlight.delete(key);
     });
     this.inFlight.set(key, promise);
     return promise;
   }
 
-  public async prefetchTrips(trips: Trip[], homeMask: HomeMaskConfig, limit = 12): Promise<void> {
+  public async prefetchTrips(
+    trips: Trip[],
+    homeMask: HomeMaskConfig,
+    limit = 16,
+    placeNameResolver?: (trip: Trip) => string | null
+  ): Promise<void> {
     // Deduplicate keys and fetch in gentle batches of 2 to respect Wikimedia's free rate limits
     const unique: Trip[] = [];
     const seen = new Set<string>();
@@ -207,7 +216,8 @@ export class LandmarkService {
       const slice = unique.slice(i, i + batchSize);
       await Promise.allSettled(
         slice.map(async (trip) => {
-          const card = await this.requestForTrip(trip, homeMask);
+          const hint = placeNameResolver?.(trip) ?? null;
+          const card = await this.requestForTrip(trip, homeMask, hint);
           if (card && card.status === 'loading') {
             await new Promise<void>((resolve) => {
               const done = () => resolve();
@@ -224,7 +234,11 @@ export class LandmarkService {
     }
   }
 
-  private async fetchCardForTrip(trip: Trip, key: string): Promise<LandmarkCardData | null> {
+  private async fetchCardForTrip(
+    trip: Trip,
+    key: string,
+    placeNameHint?: string | null
+  ): Promise<LandmarkCardData | null> {
     try {
       let candidates: WikiPage[] = [];
 
@@ -235,10 +249,17 @@ export class LandmarkService {
         const anchor = trip.points[trip.points.length - 1] ?? trip.points[0];
         const rLat = Math.round(anchor.lat * 10) / 10;
         const rLng = Math.round(anchor.lng * 10) / 10;
-        candidates = await this.fetchByGeo(rLat, rLng, 10000);
-        // If no famous landmark found within 10 km, widen to 20 km for an ordinary nearby town/place photo
+        candidates = await this.fetchByGeo(rLat, rLng, 12000);
+        // If no famous landmark found within 12 km, widen to 25 km
         if (candidates.length === 0) {
-          candidates = await this.fetchByGeo(rLat, rLng, 20000);
+          candidates = await this.fetchByGeo(rLat, rLng, 25000);
+        }
+        // Final fallback: direct Wikipedia lookup by resolved town/village/city name!
+        if (candidates.length === 0 && placeNameHint) {
+          const cleaned = placeNameHint.split('→').pop()?.split(',')[0]?.trim();
+          if (cleaned) {
+            candidates = await this.fetchByTitle(cleaned);
+          }
         }
       }
 

@@ -23,6 +23,7 @@ import {
 } from '../utils/geo';
 import { computeYearSummary } from '../utils/privacy';
 import { LandmarkService } from './landmarkService';
+import { PlaceNameService } from './placeNameService';
 import { TileEngine } from './tileEngine';
 
 export interface TripScheduleEntry {
@@ -133,17 +134,38 @@ export function buildTimelinePlan(
   const safeH = Math.max(200, height - safe.top - safe.bottom);
 
   const summary = computeYearSummary(trips, settings.selectedYear);
-  const overviewBounds = computeTripsWorldBounds(trips);
-  // Subtle extra breathing room around the whole year's trips
-  const padX = Math.max((overviewBounds.maxX - overviewBounds.minX) * 0.1, 0.002);
-  const padY = Math.max((overviewBounds.maxY - overviewBounds.minY) * 0.1, 0.002);
+
+  // Outlier-resistant bounds: use 5th–95th percentile when enough points exist
+  // so a stray GPS spike or rare intercontinental flight doesn't zoom the whole year out to space!
+  let overviewBounds = computeTripsWorldBounds(trips);
+  if (trips.length >= 5) {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const t of trips) {
+      for (const p of t.points) {
+        const w = latLngToWorld(p.lat, p.lng);
+        xs.push(w.x);
+        ys.push(w.y);
+      }
+    }
+    if (xs.length >= 20) {
+      xs.sort((a, b) => a - b);
+      ys.sort((a, b) => a - b);
+      const lo = Math.floor(xs.length * 0.04);
+      const hi = Math.min(xs.length - 1, Math.ceil(xs.length * 0.96));
+      overviewBounds = { minX: xs[lo], maxX: xs[hi], minY: ys[lo], maxY: ys[hi] };
+    }
+  }
+
+  const padX = Math.max((overviewBounds.maxX - overviewBounds.minX) * 0.08, 0.0012);
+  const padY = Math.max((overviewBounds.maxY - overviewBounds.minY) * 0.08, 0.0012);
   const paddedBounds = {
     minX: overviewBounds.minX - padX,
     maxX: overviewBounds.maxX + padX,
     minY: overviewBounds.minY - padY,
     maxY: overviewBounds.maxY + padY,
   };
-  const overviewCamera = fitBoundsToCamera(paddedBounds, safeW, safeH, 1.8, 12.2);
+  const overviewCamera = fitBoundsToCamera(paddedBounds, safeW, safeH, 3.0, 13.4);
 
   // Reserve ~2.5s at end for zoom-out + optional stats outro card
   const outroDurSec = settings.showOutroCard ? 3.2 : 2.3;
@@ -237,8 +259,9 @@ function getTripFocusCamera(
   const safeW = Math.max(200, width - safe.left - safe.right);
   const safeH = Math.max(200, height - safe.top - safe.bottom);
   const bounds = computeWorldBounds(trip.points);
-  const padX = Math.max((bounds.maxX - bounds.minX) * 0.25, 0.0025);
-  const padY = Math.max((bounds.maxY - bounds.minY) * 0.25, 0.0025);
+  // Tighter padding and higher maxZoom so local town-to-town rides stay crisp & readable
+  const padX = Math.max((bounds.maxX - bounds.minX) * 0.16, 0.0009);
+  const padY = Math.max((bounds.maxY - bounds.minY) * 0.16, 0.0009);
   return fitBoundsToCamera(
     {
       minX: bounds.minX - padX,
@@ -248,8 +271,8 @@ function getTripFocusCamera(
     },
     safeW,
     safeH,
-    3.0,
-    11.5
+    4.2,
+    13.8
   );
 }
 
@@ -439,6 +462,13 @@ function drawPolyline(
   if (isFlight) {
     ctx.setLineDash([baseWidth * 2.6, baseWidth * 2.0]);
   }
+
+  // Crisp contrast casing underneath route so paths stay super visible on Satellite & Light maps
+  ctx.globalAlpha = alpha * 0.65;
+  ctx.strokeStyle = 'rgba(4, 7, 14, 0.85)';
+  ctx.lineWidth = baseWidth * 1.95;
+  trace();
+  ctx.stroke();
 
   if (showGlow) {
     // Wide outer atmospheric halo
@@ -719,7 +749,8 @@ function drawHud(
   settings: ReelSettings,
   plan: TimelinePlan,
   state: FrameState,
-  isDemo: boolean
+  isDemo: boolean,
+  activePlaceText?: string | null
 ) {
   const style = MAP_STYLES[settings.mapStyle];
   const minDim = Math.min(width, height);
@@ -816,9 +847,10 @@ function drawHud(
     ctx.fillText(modeLabel, pillX + iconBox + scale * (isVertical ? 22 : 18), pillY + pillH / 2 + 0.5);
   }
 
-  // --- BOTTOM-LEFT HUD: Live Odometer, Date, Trip Counter & Progress ---
-  const hudW = Math.min(width - padX * 2 - (isVertical ? width * 0.12 : 0), scale * (isVertical ? 540 : 480));
-  const hudH = scale * (isVertical ? 148 : 124);
+  // --- BOTTOM-LEFT HUD: Live Odometer, Route/Place Name, Date, Trip Counter & Progress ---
+  const hudW = Math.min(width - padX * 2 - (isVertical ? width * 0.12 : 0), scale * (isVertical ? 560 : 510));
+  const hasPlaceLine = Boolean(activePlaceText && !state.inZoomOut);
+  const hudH = scale * (isVertical ? (hasPlaceLine ? 176 : 148) : hasPlaceLine ? 150 : 124);
   const hudY = bottomAnchorY - hudH - scale * 36;
 
   roundRectPath(ctx, padX, hudY, hudW, hudH, scale * 24);
@@ -832,20 +864,28 @@ function drawHud(
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
 
+  let contentOffsetY = 0;
+  if (hasPlaceLine && activePlaceText) {
+    ctx.fillStyle = accentColor;
+    ctx.font = `800 ${Math.round(scale * (isVertical ? 20 : 17))}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(activePlaceText.toUpperCase(), innerX, hudY + scale * 16, hudW - scale * 52);
+    contentOffsetY = scale * (isVertical ? 28 : 25);
+  }
+
   // Odometer label
   ctx.fillStyle = textMuted;
   ctx.font = `700 ${Math.round(scale * 16)}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText('TOTAL DISTANCE', innerX, hudY + scale * 18);
+  ctx.fillText('TOTAL DISTANCE', innerX, hudY + scale * 18 + contentOffsetY);
 
   // Live odometer number
   const kmText = formatKm(state.cumulativeKm);
   ctx.fillStyle = textPrimary;
   ctx.font = `800 ${Math.round(scale * (isVertical ? 56 : 46))}px ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas, monospace`;
-  ctx.fillText(kmText, innerX, hudY + scale * (isVertical ? 40 : 36));
+  ctx.fillText(kmText, innerX, hudY + scale * (isVertical ? 40 : 36) + contentOffsetY);
   const numW = ctx.measureText(kmText).width;
   ctx.fillStyle = accentColor;
   ctx.font = `800 ${Math.round(scale * (isVertical ? 28 : 24))}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText('KM', innerX + numW + scale * 10, hudY + scale * (isVertical ? 62 : 52));
+  ctx.fillText('KM', innerX + numW + scale * 10, hudY + scale * (isVertical ? 62 : 52) + contentOffsetY);
 
   // Right column inside HUD: Date & Trip Counter
   const rightColX = padX + hudW - scale * 26;
@@ -855,13 +895,13 @@ function drawHud(
   ctx.fillText(
     state.inZoomOut ? 'ALL TRIPS' : formatMonthDay(state.currentDateMs),
     rightColX,
-    hudY + scale * 24
+    hudY + scale * 24 + contentOffsetY
   );
 
   ctx.fillStyle = textMuted;
   ctx.font = `700 ${Math.round(scale * 18)}px ui-monospace, SFMono-Regular, Consolas, monospace`;
   const tripCounter = `${String(state.currentTripNumber).padStart(2, '0')} / ${String(plan.entries.length).padStart(2, '0')} TRIPS`;
-  ctx.fillText(tripCounter, rightColX, hudY + scale * (isVertical ? 60 : 54));
+  ctx.fillText(tripCounter, rightColX, hudY + scale * (isVertical ? 60 : 54) + contentOffsetY);
 
   // Sleek neon progress bar inside HUD
   const barX = innerX;
@@ -911,7 +951,8 @@ function drawOutroStatsCard(
   summary: YearSummaryStats,
   alpha: number,
   isDark: boolean,
-  isDemo: boolean
+  isDemo: boolean,
+  topPlaces: string[]
 ) {
   if (alpha <= 0.01) return;
   const minDim = Math.min(width, height);
@@ -924,8 +965,9 @@ function drawOutroStatsCard(
   ctx.fillStyle = isDark ? 'rgba(5, 8, 16, 0.58)' : 'rgba(241, 245, 249, 0.62)';
   ctx.fillRect(0, 0, width, height);
 
-  const cardW = Math.min(width * 0.84, scale * 780);
-  const cardH = Math.min(height * 0.58, scale * 580);
+  const hasPlaces = topPlaces.length > 0;
+  const cardW = Math.min(width * 0.86, scale * 800);
+  const cardH = Math.min(height * 0.68, scale * (hasPlaces ? 650 : 580));
   const cardX = (width - cardW) / 2;
   const cardY = (height - cardH) / 2;
 
@@ -1012,11 +1054,23 @@ function drawOutroStatsCard(
     ctx.fillText(`${TRANSPORT_MODE_LABELS[seg.activity]} ${Math.round(seg.pct)}%`, lx - scale * 36, legendY);
   });
 
+  // Places visited summary chips (real towns/cities or trip labels!)
+  if (hasPlaces) {
+    const placeLineY = legendY + scale * 46;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = textMuted;
+    ctx.font = `700 ${Math.round(scale * 13)}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText('PLACES VISITED', cx, placeLineY);
+    ctx.fillStyle = '#00f5d4';
+    ctx.font = `700 ${Math.round(scale * 16.5)}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(topPlaces.slice(0, 5).join(' · '), cx, placeLineY + scale * 22, cardW - pad * 2);
+  }
+
   // Footer
   ctx.textAlign = 'center';
   ctx.fillStyle = textMuted;
   ctx.font = `600 ${Math.round(scale * 16)}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText('Generated 100% locally in Timeline Reel Studio · Zero uploads', cx, cardY + cardH - scale * 42);
+  ctx.fillText('Generated 100% locally in Timeline Reel Studio · Zero uploads', cx, cardY + cardH - scale * 40);
 
   ctx.restore();
 }
@@ -1187,6 +1241,7 @@ export interface RenderOptions {
   height: number;
   tileEngine: TileEngine;
   landmarkService?: LandmarkService;
+  placeNameService?: PlaceNameService;
   plan: TimelinePlan;
   settings: ReelSettings;
   progress: number;
@@ -1205,6 +1260,7 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
     height,
     tileEngine,
     landmarkService,
+    placeNameService,
     plan,
     settings,
     progress,
@@ -1288,12 +1344,14 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
       ctx.restore();
     }
 
-    // Optional trip label near active trip origin
-    if (settings.showLabels && (isActive || isPoster) && entry.trip.label && drawPts.length > 0) {
+    // Optional trip label near active trip origin (uses resolved town/village name when available)
+    const displayLabel =
+      entry.trip.label ?? (placeNameService ? placeNameService.getRouteDisplay(entry.trip) : null);
+    if (settings.showLabels && (isActive || isPoster) && displayLabel && drawPts.length > 0) {
       const anchor = drawPts[Math.floor(drawPts.length * (isPoster ? 0.5 : 0.0))];
       ctx.save();
       ctx.font = `700 ${Math.round(scale * 16)}px system-ui, -apple-system, sans-serif`;
-      const labelText = entry.trip.label.toUpperCase();
+      const labelText = displayLabel.toUpperCase();
       const lw = ctx.measureText(labelText).width;
       const lx = Math.max(24, Math.min(width - lw - 44, anchor.sx - lw / 2));
       const ly = Math.max(24, Math.min(height - 48, anchor.sy - scale * 28));
@@ -1353,12 +1411,39 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
     drawSafeZoneGuide(ctx, width, height);
   }
 
-  // 5. HUD & Mandatory Attribution
-  drawHud(ctx, width, height, settings, plan, state, isDemo);
+  // 5. HUD & Mandatory Attribution (with resolved live town/village/route name)
+  const activeEntry =
+    state.activeEntryIndex >= 0 && plan.entries[state.activeEntryIndex]
+      ? plan.entries[state.activeEntryIndex]
+      : null;
+  const activePlaceText = activeEntry
+    ? activeEntry.trip.label ??
+      (placeNameService ? placeNameService.getRouteDisplay(activeEntry.trip) : null)
+    : null;
+  drawHud(ctx, width, height, settings, plan, state, isDemo, activePlaceText);
 
-  // 6. Optional Year Wrapped Outro Stats Card
+  // 6. Optional Year Wrapped Outro Stats Card (with unique places visited!)
   if (state.outroAlpha > 0 && !isPoster) {
-    drawOutroStatsCard(ctx, width, height, plan.summary, state.outroAlpha, style.isDark, isDemo);
+    const placeSet = new Set<string>();
+    for (const e of plan.entries) {
+      const pName =
+        (placeNameService ? placeNameService.getDestinationName(e.trip) : null) ?? e.trip.label;
+      if (pName) {
+        const clean = pName.split('→').pop()?.split(',')[0]?.trim();
+        if (clean) placeSet.add(clean);
+      }
+      if (placeSet.size >= 6) break;
+    }
+    drawOutroStatsCard(
+      ctx,
+      width,
+      height,
+      plan.summary,
+      state.outroAlpha,
+      style.isDark,
+      isDemo,
+      Array.from(placeSet)
+    );
   }
 
   // 7. Static Poster Summary Banner (clean top-right badge for posters)
