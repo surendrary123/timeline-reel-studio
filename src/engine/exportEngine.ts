@@ -13,6 +13,7 @@ import {
 import { ASPECT_RATIOS, MAP_STYLES } from '../config/styles';
 import type { AudioTrackInfo, ExportFormat, ReelSettings, Trip } from '../types/timeline';
 import { buildGeoJson, buildGpx, triggerBlobDownload } from '../utils/gisExport';
+import { formatYearsLabel } from '../utils/geo';
 import { buildTimelinePlan, getPrefetchCameras, renderReelFrame } from './reelRenderer';
 import { LandmarkService } from './landmarkService';
 import { PlaceNameService } from './placeNameService';
@@ -62,7 +63,8 @@ function makeBaseFileName(settings: ReelSettings, isDemo: boolean): string {
   if (custom) return custom;
   const ratioSlug = settings.aspectRatio.replace(':', 'x');
   const tag = isDemo ? 'demo' : 'timeline';
-  return `timeline-reel-${tag}-${settings.selectedYear}-${ratioSlug}`;
+  const yearSlug = formatYearsLabel(settings.selectedYears, '-').replace(/,\s*/g, '-');
+  return `timeline-reel-${tag}-${yearSlug}-${ratioSlug}`;
 }
 
 /** Trim/loop audio buffer to target duration and apply smooth 2s fade-out locally via Web Audio */
@@ -599,7 +601,7 @@ export async function runExportJob(params: ExportJobParams): Promise<ExportResul
   const { format, trips, settings, isDemo, onProgress } = params;
 
   if (format === 'geojson') {
-    const content = buildGeoJson(trips, settings.selectedYear);
+    const content = buildGeoJson(trips, settings.selectedYears[0] ?? new Date().getFullYear());
     const blob = new Blob([content], { type: 'application/geo+json' });
     const fileName = `${makeBaseFileName(settings, isDemo)}.geojson`;
     triggerBlobDownload(blob, fileName);
@@ -608,7 +610,7 @@ export async function runExportJob(params: ExportJobParams): Promise<ExportResul
   }
 
   if (format === 'gpx') {
-    const content = buildGpx(trips, settings.selectedYear);
+    const content = buildGpx(trips, settings.selectedYears[0] ?? new Date().getFullYear());
     const blob = new Blob([content], { type: 'application/gpx+xml' });
     const fileName = `${makeBaseFileName(settings, isDemo)}.gpx`;
     triggerBlobDownload(blob, fileName);

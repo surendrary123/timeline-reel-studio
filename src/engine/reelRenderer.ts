@@ -18,6 +18,7 @@ import {
   fitBoundsToCamera,
   formatKm,
   formatMonthDay,
+  formatYearsLabel,
   haversineKm,
   latLngToWorld,
 } from '../utils/geo';
@@ -54,6 +55,8 @@ export interface FrameState {
   inZoomOut: boolean;
   outroAlpha: number; // 0..1 for final stats card
   activeActivity: ActivityKind;
+  /** True only when Timeline JSON explicitly named the mode (or user set it manually) */
+  activeHasMode: boolean;
 }
 
 function easeInOutCubic(t: number): number {
@@ -133,7 +136,7 @@ export function buildTimelinePlan(
   const safeW = Math.max(200, width - safe.left - safe.right);
   const safeH = Math.max(200, height - safe.top - safe.bottom);
 
-  const summary = computeYearSummary(trips, settings.selectedYear);
+  const summary = computeYearSummary(trips, settings.selectedYears[0] ?? new Date().getFullYear());
 
   // Outlier-resistant bounds: use 5th–95th percentile when enough points exist
   // so a stray GPS spike or rare intercontinental flight doesn't zoom the whole year out to space!
@@ -253,15 +256,15 @@ function getTripFocusCamera(
   trip: Trip,
   width: number,
   height: number,
-  aspectRatio: ReelSettings['aspectRatio']
+  aspectRatio: ReelSettings['aspectRatio'],
+  zoomBoost = 1.1
 ): { x: number; y: number; zoom: number } {
   const safe = getSafeRect(width, height, aspectRatio);
   const safeW = Math.max(200, width - safe.left - safe.right);
   const safeH = Math.max(200, height - safe.top - safe.bottom);
   const bounds = computeWorldBounds(trip.points);
-  // Extra close, crisp zoom so villages, towns, and local roads fill the frame clearly
-  const padX = Math.max((bounds.maxX - bounds.minX) * 0.06, 0.00035);
-  const padY = Math.max((bounds.maxY - bounds.minY) * 0.06, 0.00035);
+  const padX = Math.max((bounds.maxX - bounds.minX) * 0.06, 0.0003);
+  const padY = Math.max((bounds.maxY - bounds.minY) * 0.06, 0.0003);
   const cam = fitBoundsToCamera(
     {
       minX: bounds.minX - padX,
@@ -272,9 +275,9 @@ function getTripFocusCamera(
     safeW,
     safeH,
     5.5,
-    15.5
+    16.0
   );
-  return { ...cam, zoom: Math.min(15.5, cam.zoom + 0.85) };
+  return { ...cam, zoom: Math.max(4.0, Math.min(16.0, cam.zoom + zoomBoost)) };
 }
 
 export function evaluateFrameState(
@@ -294,11 +297,12 @@ export function evaluateFrameState(
       activeEntryIndex: -1,
       activeTripProgress: 0,
       cumulativeKm: 0,
-      currentDateMs: Date.UTC(settings.selectedYear, 0, 1),
+      currentDateMs: Date.UTC(settings.selectedYears[0] ?? new Date().getFullYear(), 0, 1),
       currentTripNumber: 0,
       inZoomOut: false,
       outroAlpha: 0,
       activeActivity: 'TRIP',
+      activeHasMode: false,
     };
   }
 
@@ -319,7 +323,7 @@ export function evaluateFrameState(
     const startCam =
       settings.cameraMode === 'overview'
         ? overviewCamera
-        : getTripFocusCamera(lastEntry.trip, width, height, settings.aspectRatio);
+        : getTripFocusCamera(lastEntry.trip, width, height, settings.aspectRatio, settings.zoomBoost);
 
     return {
       progress: p,
@@ -336,6 +340,7 @@ export function evaluateFrameState(
       inZoomOut: true,
       outroAlpha,
       activeActivity: lastEntry.trip.activity,
+      activeHasMode: Boolean(lastEntry.trip.hasExplicitMode && lastEntry.trip.activity !== 'TRIP'),
     };
   }
 
@@ -353,24 +358,24 @@ export function evaluateFrameState(
 
   let camera = overviewCamera;
   if (settings.cameraMode === 'follow') {
-    const currCam = getTripFocusCamera(entry.trip, width, height, settings.aspectRatio);
+    const currCam = getTripFocusCamera(entry.trip, width, height, settings.aspectRatio, settings.zoomBoost);
     const prevCam =
       activeIdx > 0
-        ? getTripFocusCamera(entries[activeIdx - 1].trip, width, height, settings.aspectRatio)
+        ? getTripFocusCamera(entries[activeIdx - 1].trip, width, height, settings.aspectRatio, settings.zoomBoost)
         : overviewCamera;
-    // Blend smoothly from previous trip camera during first 28% of the trip
-    const blend = Math.min(1, localFrac / 0.28);
+    // Blend smoothly from previous trip camera during first 24% of the trip
+    const blend = Math.min(1, localFrac / 0.24);
     const easedBlend = easeInOutCubic(blend);
 
-    // Slight gentle lead follow toward moving marker
+    // Track the moving dot closely so nearby village/town names & roads stay big and readable!
     const leadWorld = latLngToWorld(sampled.lat, sampled.lng);
     const baseX = prevCam.x + (currCam.x - prevCam.x) * easedBlend;
     const baseY = prevCam.y + (currCam.y - prevCam.y) * easedBlend;
     const baseZoom = prevCam.zoom + (currCam.zoom - prevCam.zoom) * easedBlend;
 
     camera = {
-      x: baseX * 0.78 + leadWorld.x * 0.22,
-      y: baseY * 0.78 + leadWorld.y * 0.22,
+      x: baseX * 0.35 + leadWorld.x * 0.65,
+      y: baseY * 0.35 + leadWorld.y * 0.65,
       zoom: baseZoom,
     };
   }
@@ -386,6 +391,7 @@ export function evaluateFrameState(
     inZoomOut: false,
     outroAlpha: 0,
     activeActivity: entry.trip.activity,
+    activeHasMode: Boolean(entry.trip.hasExplicitMode && entry.trip.activity !== 'TRIP'),
   };
 }
 
@@ -400,7 +406,7 @@ export function getPrefetchCameras(
   if (settings.cameraMode === 'follow') {
     const step = Math.max(1, Math.floor(plan.entries.length / 8));
     for (let i = 0; i < plan.entries.length; i += step) {
-      cams.push(getTripFocusCamera(plan.entries[i].trip, width, height, settings.aspectRatio));
+      cams.push(getTripFocusCamera(plan.entries[i].trip, width, height, settings.aspectRatio, settings.zoomBoost));
     }
   }
   return cams;
@@ -777,7 +783,7 @@ function drawHud(
   const titleFontSize = Math.round(scale * (isVertical ? 68 : 54));
   const eyebrowSize = Math.round(scale * (isVertical ? 24 : 19));
   ctx.font = `800 ${titleFontSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
-  const yearText = String(settings.selectedYear);
+  const yearText = formatYearsLabel(settings.selectedYears);
 
   ctx.font = `800 ${eyebrowSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
   const trimmedCustom = settings.customTitle.trim();
@@ -812,8 +818,10 @@ function drawHud(
   ctx.font = `800 ${titleFontSize}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
   ctx.fillText(yearText, padX + scale * 38, topY + scale * (isVertical ? 48 : 42));
 
-  // --- TOP-RIGHT: Travel Mode Vector Icon + Label Pill (Large, crisp on ALL aspect ratios!) ---
-  {
+  // --- TOP-RIGHT: Travel Mode Vector Icon + Label Pill ---
+  // Strictly shown ONLY when the timeline explicitly mentions a travel mode (or in All Trips overview).
+  // Hidden automatically whenever a trip has no travel mode recorded!
+  if (state.inZoomOut || state.activeHasMode) {
     const modeLabel = state.inZoomOut
       ? 'ALL TRIPS'
       : TRANSPORT_MODE_LABELS[state.activeActivity].toUpperCase();
@@ -953,7 +961,8 @@ function drawOutroStatsCard(
   alpha: number,
   isDark: boolean,
   isDemo: boolean,
-  topPlaces: string[]
+  topPlaces: string[],
+  yearsLabel: string
 ) {
   if (alpha <= 0.01) return;
   const minDim = Math.min(width, height);
@@ -988,7 +997,7 @@ function drawOutroStatsCard(
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#00f5d4';
   ctx.font = `800 ${Math.round(scale * 20)}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText(isDemo ? `${summary.year} DEMO WRAPPED` : `${summary.year} YEAR WRAPPED`, cx, cardY + pad);
+  ctx.fillText(isDemo ? `${yearsLabel} DEMO WRAPPED` : `${yearsLabel} YEAR WRAPPED`, cx, cardY + pad);
 
   ctx.fillStyle = textPrimary;
   ctx.font = `800 ${Math.round(scale * 76)}px ui-monospace, SFMono-Regular, Consolas, monospace`;
@@ -1498,7 +1507,8 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
       state.outroAlpha,
       style.isDark,
       isDemo,
-      Array.from(placeSet)
+      Array.from(placeSet),
+      formatYearsLabel(settings.selectedYears)
     );
   }
 

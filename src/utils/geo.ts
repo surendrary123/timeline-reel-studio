@@ -198,3 +198,14 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+/** Format selected years cleanly for titles & filenames (e.g. "2026", "2024–2026", "2024, 2026") */
+export function formatYearsLabel(years: number[], separator = '–'): string {
+  if (years.length === 0) return String(new Date().getFullYear());
+  const sorted = Array.from(new Set(years)).sort((a, b) => a - b);
+  if (sorted.length === 1) return String(sorted[0]);
+  const isContiguous = sorted.every((y, i) => i === 0 || y === sorted[i - 1] + 1);
+  if (isContiguous) return `${sorted[0]}${separator}${sorted[sorted.length - 1]}`;
+  if (sorted.length <= 3) return sorted.join(', ');
+  return `${sorted[0]}${separator}${sorted[sorted.length - 1]}`;
+}

@@ -61,7 +61,7 @@ import type {
   WorkerResponseMessage,
 } from './types/timeline';
 import { trackExportCompleted, trackTimelineLoaded } from './utils/analytics';
-import { formatBytes, formatKm, formatMonthDay } from './utils/geo';
+import { formatBytes, formatKm, formatMonthDay, formatYearsLabel } from './utils/geo';
 import { applyHomeMask, detectMostVisitedCoord } from './utils/privacy';
 
 type InspectorTab = 'data' | 'style' | 'privacy' | 'trips' | 'export';
@@ -69,7 +69,7 @@ type InspectorTab = 'data' | 'style' | 'privacy' | 'trips' | 'export';
 const INITIAL_DEMO = createSyntheticDemoData(2026);
 
 const DEFAULT_SETTINGS: ReelSettings = {
-  selectedYear: INITIAL_DEMO.stats.years[0],
+  selectedYears: [INITIAL_DEMO.stats.years[0]],
   customTitle: '',
   exportFileName: '',
   dateFrom: '',
@@ -84,7 +84,8 @@ const DEFAULT_SETTINGS: ReelSettings = {
   palette: 'neon',
   gradientStart: '#00f5d4',
   gradientEnd: '#ff4d9d',
-  lineWidth: 1.05,
+  lineWidth: 1.1,
+  zoomBoost: 1.1,
   showGlow: true,
   showLeadingMarker: true,
   showLabels: true,
@@ -128,9 +129,11 @@ export function App() {
     lng: POPULAR_CITIES[1].lng,
   });
   const [manualDate, setManualDate] = useState('2026-05-15');
-  const [manualMode, setManualMode] = useState<ActivityKind>('TRAIN');
+  const [manualMode, setManualMode] = useState<ActivityKind>('DRIVE');
   const [manualLabel, setManualLabel] = useState('');
   const [isAddingManual, setIsAddingManual] = useState(false);
+  const [uploadSuccessBanner, setUploadSuccessBanner] = useState<string | null>(null);
+  const stageRef = useRef<HTMLElement | null>(null);
 
   // Worker parsing state
   const [isParsing, setIsParsing] = useState(false);
@@ -175,7 +178,7 @@ export function App() {
   const showToast = useCallback((text: string, kind: 'success' | 'info' | 'error' = 'success') => {
     setToast({ kind, text });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 6500);
   }, []);
 
   const tileEngine = useMemo(
@@ -232,18 +235,19 @@ export function App() {
     };
   }, [landmarkService, placeNameService, routingService, tileEngine]);
 
-  // Filter trips by year, date range, and min distance
+  // Filter trips by selected year(s), date range, and min distance
   const yearFilteredTrips = useMemo(() => {
     const fromMs = settings.dateFrom ? Date.parse(`${settings.dateFrom}T00:00:00Z`) : -Infinity;
     const toMs = settings.dateTo ? Date.parse(`${settings.dateTo}T23:59:59Z`) : Infinity;
+    const selectedSet = new Set(settings.selectedYears);
     return timelineData.trips.filter(
       (t) =>
-        t.year === settings.selectedYear &&
+        selectedSet.has(t.year) &&
         t.distanceKm >= settings.minDistanceKm &&
         t.endTime >= fromMs &&
         t.startTime <= toMs
     );
-  }, [timelineData.trips, settings.selectedYear, settings.minDistanceKm, settings.dateFrom, settings.dateTo]);
+  }, [timelineData.trips, settings.selectedYears, settings.minDistanceKm, settings.dateFrom, settings.dateTo]);
 
   // Apply Home Privacy Mask BEFORE previewing or exporting
   const maskedOutput = useMemo(
@@ -437,9 +441,10 @@ export function App() {
     setExportError(null);
     setExportProgress(null);
     setIsPickingHome(false);
+    setUploadSuccessBanner(null);
     setSettings({
       ...DEFAULT_SETTINGS,
-      selectedYear: freshDemo.stats.years[0],
+      selectedYears: [freshDemo.stats.years[0]],
     });
     progressRef.current = 0;
     setProgress(0);
@@ -505,7 +510,7 @@ export function App() {
 
       setSettings((prev) => ({
         ...prev,
-        selectedYear: bestYear,
+        selectedYears: [bestYear],
         minDistanceKm: smartMinKm,
         durationSec: smartDuration,
         dateFrom: '',
@@ -522,9 +527,9 @@ export function App() {
       setProgress(0);
       setIsPlaying(true);
       trackTimelineLoaded('user_file');
-      showToast(
-        `Loaded ${yearTrips.length} trips for ${bestYear} (showing ${shownCount} ≥ ${smartMinKm} km at ${smartDuration}s).`
-      );
+      const bannerMsg = `Timeline loaded! (${yearTrips.length} trips for ${bestYear}, showing ${shownCount} ≥ ${smartMinKm} km at ${smartDuration}s). Check the video player — your animation is playing now.`;
+      setUploadSuccessBanner(bannerMsg);
+      showToast(bannerMsg);
     },
     [showToast]
   );
@@ -657,6 +662,7 @@ export function App() {
         points: routed.points,
         cumDistKm: routed.cumDistKm,
         activity: manualMode,
+        hasExplicitMode: true,
         label: tripTitle,
         colorIndex: baseTrips.length,
         isDemo: false,
@@ -693,7 +699,7 @@ export function App() {
 
       setSettings((prev) => ({
         ...prev,
-        selectedYear: year,
+        selectedYears: prev.selectedYears.includes(year) ? prev.selectedYears : [...prev.selectedYears, year],
         minDistanceKm: 0,
         dateFrom: '',
         dateTo: '',
@@ -926,7 +932,7 @@ export function App() {
       {/* ---------- MAIN WORKSPACE ---------- */}
       <main className="studio-body">
         {/* CENTER STAGE */}
-        <section className="stage-column">
+        <section className="stage-column" ref={stageRef}>
           <div className="stage-toolbar">
             <div className="ratio-strip" role="tablist" aria-label="Aspect Ratio">
               {ASPECT_RATIO_LIST.map((preset) => (
@@ -960,6 +966,26 @@ export function App() {
             </div>
           </div>
 
+          {!isDemo && !settings.showLandmarks && !isPickingHome && (
+            <div style={{ display: 'flex', justifyContent: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{
+                  borderColor: 'rgba(0, 245, 212, 0.5)',
+                  background: 'rgba(0, 245, 212, 0.1)',
+                  color: '#00f5d4',
+                }}
+                onClick={() => {
+                  setSettings((p) => ({ ...p, showLandmarks: true }));
+                  showToast('Loading village, town & city names + free CC photos…', 'info');
+                }}
+              >
+                <Sparkles size={13} /> Enable Village, Town &amp; City Names + Free Photos
+              </button>
+            </div>
+          )}
+
           <div className="stage-viewport">
             <div
               className={`canvas-frame ${isPickingHome ? 'picking' : ''}`}
@@ -978,33 +1004,6 @@ export function App() {
                 <div className="pick-banner">
                   Click anywhere on the map to place your Home Privacy Mask
                 </div>
-              )}
-              {!isDemo && !settings.showLandmarks && !isPickingHome && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettings((p) => ({ ...p, showLandmarks: true }));
-                    showToast('Loading village, town & city names + free CC photos…', 'info');
-                  }}
-                  style={{
-                    position: 'absolute',
-                    top: 10,
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    zIndex: 6,
-                    padding: '6px 12px',
-                    borderRadius: 999,
-                    border: '1px solid rgba(0, 245, 212, 0.55)',
-                    background: 'rgba(6, 12, 22, 0.88)',
-                    color: '#00f5d4',
-                    fontSize: 11,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  + Show Village, Town &amp; City Names
-                </button>
               )}
               <canvas
                 ref={canvasRef}
@@ -1331,6 +1330,30 @@ export function App() {
 
                 {parseError && <div className="notice-box error">{parseError}</div>}
 
+                {uploadSuccessBanner && (
+                  <div className="notice-box success" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div>
+                      <strong>Ready!</strong> {uploadSuccessBanner}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => stageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                      >
+                        Go to Video Player
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setUploadSuccessBanner(null)}
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="section-card">
                   <div className="section-title">
                     <span>{isDemo ? 'Active Demo Dataset' : 'Loaded Timeline File'}</span>
@@ -1409,31 +1432,65 @@ export function App() {
                   <div className="section-title">Filters</div>
 
                   <div className="field-group">
-                    <label className="field-label" htmlFor="year-select">
-                      Year
-                    </label>
-                    <select
-                      id="year-select"
-                      className="select-input"
-                      value={settings.selectedYear}
-                      onChange={(e) => {
-                        setExcludedTripIds(new Set());
-                        setSettings((p) => ({
-                          ...p,
-                          selectedYear: Number(e.target.value),
-                          dateFrom: '',
-                          dateTo: '',
-                        }));
-                        progressRef.current = 0;
-                        setProgress(0);
-                      }}
-                    >
-                      {timelineData.stats.years.map((y) => (
-                        <option key={y} value={y}>
-                          {y}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="field-row">
+                      <span className="field-label">
+                        Year(s) — click to select multiple
+                      </span>
+                      {timelineData.stats.years.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '2px 6px', fontSize: 10 }}
+                          onClick={() => {
+                            const allSelected =
+                              settings.selectedYears.length === timelineData.stats.years.length;
+                            setExcludedTripIds(new Set());
+                            setSettings((p) => ({
+                              ...p,
+                              selectedYears: allSelected
+                                ? [timelineData.stats.years[0]]
+                                : [...timelineData.stats.years],
+                              dateFrom: '',
+                              dateTo: '',
+                            }));
+                            progressRef.current = 0;
+                            setProgress(0);
+                          }}
+                        >
+                          {settings.selectedYears.length === timelineData.stats.years.length
+                            ? 'Latest Only'
+                            : 'Select All'}
+                        </button>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {timelineData.stats.years.map((y) => {
+                        const active = settings.selectedYears.includes(y);
+                        return (
+                          <button
+                            key={y}
+                            type="button"
+                            className={`ratio-chip ${active ? 'active' : ''}`}
+                            aria-pressed={active}
+                            onClick={() => {
+                              setExcludedTripIds(new Set());
+                              setSettings((p) => {
+                                const exists = p.selectedYears.includes(y);
+                                let next = exists
+                                  ? p.selectedYears.filter((v) => v !== y)
+                                  : [...p.selectedYears, y];
+                                if (next.length === 0) next = [y]; // keep at least 1 year selected
+                                return { ...p, selectedYears: next.sort((a, b) => b - a), dateFrom: '', dateTo: '' };
+                              });
+                              progressRef.current = 0;
+                              setProgress(0);
+                            }}
+                          >
+                            {y}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   <div className="grid-2">
@@ -1711,6 +1768,29 @@ export function App() {
                         Fast
                       </button>
                     </div>
+                  </div>
+
+                  <div className="field-group">
+                    <div className="field-row">
+                      <label className="field-label" htmlFor="zoom-slider">
+                        Camera Zoom Level
+                      </label>
+                      <span className="field-value">
+                        {settings.zoomBoost >= 0 ? `+${settings.zoomBoost.toFixed(1)}` : settings.zoomBoost.toFixed(1)}
+                      </span>
+                    </div>
+                    <input
+                      id="zoom-slider"
+                      type="range"
+                      min={-2}
+                      max={3}
+                      step={0.2}
+                      value={settings.zoomBoost}
+                      className="range-input"
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, zoomBoost: Number(e.target.value) }))
+                      }
+                    />
                   </div>
 
                   <div className="field-group">
@@ -2248,7 +2328,7 @@ export function App() {
                       type="text"
                       className="text-input"
                       maxLength={64}
-                      placeholder={`timeline-reel-${isDemo ? 'demo' : 'timeline'}-${settings.selectedYear}-${settings.aspectRatio.replace(':', 'x')}`}
+                      placeholder={`timeline-reel-${isDemo ? 'demo' : 'timeline'}-${formatYearsLabel(settings.selectedYears, '-').replace(/,\s*/g, '-')}-${settings.aspectRatio.replace(':', 'x')}`}
                       value={settings.exportFileName}
                       onChange={(e) =>
                         setSettings((p) => ({ ...p, exportFileName: e.target.value }))
@@ -2263,7 +2343,7 @@ export function App() {
                             .replace(/\.[a-z0-9]{2,7}$/i, '')
                             .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
                             .replace(/\s+/g, '-')
-                        : `timeline-reel-${isDemo ? 'demo' : 'timeline'}-${settings.selectedYear}-${settings.aspectRatio.replace(':', 'x')}`)}
+                        : `timeline-reel-${isDemo ? 'demo' : 'timeline'}-${formatYearsLabel(settings.selectedYears, '-').replace(/,\s*/g, '-')}-${settings.aspectRatio.replace(':', 'x')}`)}
                       .{selectedFormat}
                     </div>
                   </div>

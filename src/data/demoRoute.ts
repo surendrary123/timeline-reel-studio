@@ -21,14 +21,14 @@ const DEMO_LEGS: DemoLegSpec[] = [
     month: 0,
     day: 14,
     durationHours: 6,
-    activity: 'TRAIN',
+    activity: 'DRIVE',
     waypoints: [
       [38.72, -9.14],
       [39.55, -8.35],
       [40.15, -6.92],
       [40.42, -3.7],
     ],
-    arcLift: 0.04,
+    arcLift: 0,
   },
   {
     label: 'Iberian High-Speed',
@@ -42,7 +42,7 @@ const DEMO_LEGS: DemoLegSpec[] = [
       [41.65, -0.88],
       [41.39, 2.17],
     ],
-    arcLift: -0.05,
+    arcLift: 0,
   },
   {
     label: 'Mediterranean Drift',
@@ -51,13 +51,18 @@ const DEMO_LEGS: DemoLegSpec[] = [
     durationHours: 7,
     activity: 'DRIVE',
     waypoints: [
-      [41.39, 2.17],
-      [42.69, 2.89],
-      [43.61, 3.88],
-      [43.3, 5.37],
-      [43.71, 7.26],
+      [41.39, 2.17], // Barcelona
+      [41.98, 2.82], // Girona (inland!)
+      [42.69, 2.89], // Perpignan
+      [43.18, 3.0], // Narbonne
+      [43.34, 3.21], // Béziers
+      [43.61, 3.88], // Montpellier
+      [43.84, 4.36], // Nîmes
+      [43.53, 5.45], // Aix-en-Provence (on land!)
+      [43.47, 6.13], // Brignoles
+      [43.71, 7.26], // Nice
     ],
-    arcLift: 0.02,
+    arcLift: 0,
   },
   {
     label: 'Riviera to Alps',
@@ -66,13 +71,14 @@ const DEMO_LEGS: DemoLegSpec[] = [
     durationHours: 5,
     activity: 'DRIVE',
     waypoints: [
-      [43.71, 7.26],
-      [44.41, 8.93],
-      [45.46, 9.19],
-      [46.01, 8.95],
-      [47.37, 8.54],
+      [43.71, 7.26], // Nice
+      [44.39, 7.54], // Cuneo (land pass!)
+      [45.07, 7.69], // Turin
+      [45.46, 9.19], // Milan
+      [46.01, 8.95], // Lugano
+      [47.37, 8.54], // Zurich
     ],
-    arcLift: 0.03,
+    arcLift: 0,
   },
   {
     label: 'Alpine Crossing',
@@ -120,14 +126,16 @@ const DEMO_LEGS: DemoLegSpec[] = [
     month: 10,
     day: 3,
     durationHours: 7,
-    activity: 'TRAIN',
+    activity: 'DRIVE',
     waypoints: [
-      [55.68, 12.57],
-      [53.55, 9.99],
-      [53.08, 8.8],
-      [52.37, 4.9],
+      [55.68, 12.57], // Copenhagen
+      [55.4, 10.4], // Odense (land bridge!)
+      [54.79, 9.43], // Flensburg
+      [53.55, 9.99], // Hamburg
+      [53.08, 8.8], // Bremen
+      [52.37, 4.9], // Amsterdam
     ],
-    arcLift: -0.04,
+    arcLift: 0,
   },
   {
     label: 'Channel Finale',
@@ -141,7 +149,7 @@ const DEMO_LEGS: DemoLegSpec[] = [
       [50.85, 4.35],
       [48.86, 2.35],
     ],
-    arcLift: 0.05,
+    arcLift: 0,
   },
 ];
 
@@ -185,7 +193,7 @@ export function createSyntheticDemoData(year = 2026): ParsedTimelineResult {
   const trips: Trip[] = DEMO_LEGS.map((leg, idx) => {
     const startMs = Date.UTC(year, leg.month, leg.day, 8, 30);
     const endMs = startMs + leg.durationHours * 3600 * 1000;
-    const points = densifyWaypoints(leg.waypoints, startMs, endMs, leg.arcLift ?? 0.03);
+    const points = densifyWaypoints(leg.waypoints, startMs, endMs, leg.arcLift ?? 0);
     const cumDistKm = buildCumulativeDistances(points);
     const distanceKm = cumDistKm[cumDistKm.length - 1] ?? 0;
 
@@ -198,6 +206,7 @@ export function createSyntheticDemoData(year = 2026): ParsedTimelineResult {
       points,
       cumDistKm,
       activity: leg.activity,
+      hasExplicitMode: true,
       label: leg.label,
       colorIndex: idx,
       isDemo: true,

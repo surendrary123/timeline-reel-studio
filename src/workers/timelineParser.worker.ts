@@ -78,24 +78,37 @@ function parseTimestamp(raw: unknown): number | null {
   return null;
 }
 
-function normalizeActivityKind(raw: unknown): ActivityKind {
-  if (typeof raw !== 'string') return 'TRIP';
+function normalizeActivityKind(raw: unknown): { kind: ActivityKind; explicit: boolean } {
+  if (typeof raw !== 'string') return { kind: 'TRIP', explicit: false };
   const upper = raw.toUpperCase();
-  if (upper.includes('FLY') || upper.includes('FLIGHT') || upper.includes('AIR')) return 'FLIGHT';
-  if (upper.includes('TRAIN') || upper.includes('RAIL') || upper.includes('SUBWAY')) return 'TRAIN';
-  if (upper.includes('FERRY') || upper.includes('BOAT') || upper.includes('SHIP')) return 'FERRY';
-  if (upper.includes('CYCL') || upper.includes('BIK')) return 'CYCLE';
-  if (upper.includes('WALK') || upper.includes('RUN') || upper.includes('HIK')) return 'WALK';
-  if (upper.includes('BUS') || upper.includes('TRAM') || upper.includes('TRANSIT')) return 'TRANSIT';
-  if (
-    upper.includes('DRIV') ||
-    upper.includes('VEHICLE') ||
-    upper.includes('MOTORCYCLE') ||
-    upper.includes('CAR')
-  ) {
-    return 'DRIVE';
+  if (upper.includes('UNKNOWN') || upper.includes('STILL')) {
+    return { kind: 'TRIP', explicit: false };
   }
-  return 'TRIP';
+  if (upper.includes('FLY') || upper.includes('FLIGHT') || upper.includes('AIR')) {
+    return { kind: 'FLIGHT', explicit: true };
+  }
+  if (upper.includes('MOTORCYCLE')) {
+    return { kind: 'MOTORCYCLE', explicit: true };
+  }
+  if (upper.includes('TRAIN') || upper.includes('RAIL') || upper.includes('SUBWAY')) {
+    return { kind: 'TRAIN', explicit: true };
+  }
+  if (upper.includes('FERRY') || upper.includes('BOAT') || upper.includes('SHIP')) {
+    return { kind: 'FERRY', explicit: true };
+  }
+  if (upper.includes('CYCL') || upper.includes('BIK')) {
+    return { kind: 'CYCLE', explicit: true };
+  }
+  if (upper.includes('WALK') || upper.includes('RUN') || upper.includes('HIK')) {
+    return { kind: 'WALK', explicit: true };
+  }
+  if (upper.includes('BUS') || upper.includes('TRAM') || upper.includes('TRANSIT')) {
+    return { kind: 'TRANSIT', explicit: true };
+  }
+  if (upper.includes('DRIV') || upper.includes('VEHICLE') || upper.includes('CAR')) {
+    return { kind: 'DRIVE', explicit: true };
+  }
+  return { kind: 'TRIP', explicit: false };
 }
 
 interface RawSegment {
@@ -103,6 +116,7 @@ interface RawSegment {
   startTime: number;
   endTime: number;
   activity: ActivityKind;
+  hasExplicitMode: boolean;
   distanceHintKm?: number;
   label?: string;
 }
@@ -175,6 +189,7 @@ function extractSemanticSegments(
           startTime: pts[0].time || segStart,
           endTime: pts[pts.length - 1].time || segEnd,
           activity: 'TRIP',
+          hasExplicitMode: false,
         });
       }
     }
@@ -187,7 +202,7 @@ function extractSemanticSegments(
       const startCoord = startObj ? parseLatLngString(startObj.latLng) ?? parseE7Location(startObj) : null;
       const endCoord = endObj ? parseLatLngString(endObj.latLng) ?? parseE7Location(endObj) : null;
       const topCandidate = act.topCandidate as Record<string, unknown> | undefined;
-      const kind = normalizeActivityKind(topCandidate?.type);
+      const { kind, explicit } = normalizeActivityKind(topCandidate?.type);
       const distanceMeters = typeof act.distanceMeters === 'number' ? act.distanceMeters : undefined;
 
       if (startCoord && endCoord && segStart > 0) {
@@ -209,6 +224,7 @@ function extractSemanticSegments(
             startTime: startPt.time,
             endTime: endPt.time,
             activity: kind,
+            hasExplicitMode: explicit,
             distanceHintKm: distanceMeters ? distanceMeters / 1000 : undefined,
           });
         }
@@ -250,7 +266,7 @@ function extractTimelineObjects(
       const duration = act.duration as Record<string, unknown> | undefined;
       const startTime = parseTimestamp(duration?.startTimestamp ?? duration?.startTimestampMs) ?? 0;
       const endTime = parseTimestamp(duration?.endTimestamp ?? duration?.endTimestampMs) ?? startTime;
-      const kind = normalizeActivityKind(act.activityType);
+      const { kind, explicit } = normalizeActivityKind(act.activityType);
       const distanceMeters = typeof act.distance === 'number' ? act.distance : undefined;
 
       const pts: GeoPoint[] = [];
@@ -309,6 +325,7 @@ function extractTimelineObjects(
           startTime: finalPts[0].time,
           endTime: finalPts[finalPts.length - 1].time,
           activity: kind,
+          hasExplicitMode: explicit,
           distanceHintKm: distanceMeters ? distanceMeters / 1000 : undefined,
         });
       }
@@ -356,6 +373,7 @@ function extractRawLocations(
         startTime: bucket[0].time,
         endTime: bucket[bucket.length - 1].time,
         activity: 'TRIP',
+        hasExplicitMode: false,
       });
     }
     bucket = [];
@@ -406,6 +424,7 @@ function groupIntoTrips(rawSegments: RawSegment[]): Trip[] {
     startTime: number;
     endTime: number;
     activity: ActivityKind;
+    hasExplicitMode: boolean;
     year: number;
   }> = [];
 
@@ -431,8 +450,9 @@ function groupIntoTrips(rawSegments: RawSegment[]): Trip[] {
           }
         }
         last.endTime = Math.max(last.endTime, seg.endTime);
-        if (last.activity === 'TRIP' && seg.activity !== 'TRIP') {
+        if (!last.hasExplicitMode && seg.hasExplicitMode) {
           last.activity = seg.activity;
+          last.hasExplicitMode = true;
         }
         continue;
       }
@@ -443,6 +463,7 @@ function groupIntoTrips(rawSegments: RawSegment[]): Trip[] {
       startTime: seg.startTime,
       endTime: seg.endTime,
       activity: seg.activity,
+      hasExplicitMode: seg.hasExplicitMode,
       year: segYear,
     });
   }
@@ -472,6 +493,7 @@ function groupIntoTrips(rawSegments: RawSegment[]): Trip[] {
       points: simplified,
       cumDistKm,
       activity: m.activity,
+      hasExplicitMode: m.hasExplicitMode,
       colorIndex: cIdx,
     });
   }

@@ -26,6 +26,8 @@ export interface Trip {
   /** Cumulative distance in km at each point index */
   cumDistKm: number[];
   activity: ActivityKind;
+  /** True only when Timeline JSON explicitly specified a travel mode (or user picked one manually) */
+  hasExplicitMode?: boolean;
   label?: string;
   colorIndex: number;
   isDemo?: boolean;
@@ -155,7 +157,7 @@ export interface LandmarkCardData {
 }
 
 export interface ReelSettings {
-  selectedYear: number;
+  selectedYears: number[];
   customTitle: string;
   exportFileName: string;
   dateFrom: string; // YYYY-MM-DD or ''
@@ -171,6 +173,7 @@ export interface ReelSettings {
   gradientStart: string;
   gradientEnd: string;
   lineWidth: number; // multiplier 0.6 to 2.2
+  zoomBoost: number; // -2 to +3 camera zoom adjustment
   showGlow: boolean;
   showLeadingMarker: boolean;
   showLabels: boolean;
