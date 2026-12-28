@@ -141,6 +141,18 @@ export interface YearSummaryStats {
   breakdown: Array<{ activity: ActivityKind; km: number; pct: number; color: string }>;
 }
 
+export interface LandmarkCardData {
+  key: string;
+  title: string;
+  description: string;
+  imageUrl: string;
+  img: HTMLImageElement;
+  status: 'loading' | 'loaded' | 'error';
+  artist: string;
+  license: string;
+  licenseUrl?: string;
+}
+
 export interface ReelSettings {
   selectedYear: number;
   dateFrom: string; // YYYY-MM-DD or ''
@@ -159,6 +171,7 @@ export interface ReelSettings {
   showGlow: boolean;
   showLeadingMarker: boolean;
   showLabels: boolean;
+  showLandmarks: boolean;
   showSafeZoneGuide: boolean;
   showOutroCard: boolean;
   cameraMode: CameraMode;

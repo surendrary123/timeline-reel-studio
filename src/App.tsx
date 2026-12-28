@@ -41,6 +41,7 @@ import {
   renderReelFrame,
   screenPointToLatLng,
 } from './engine/reelRenderer';
+import { LandmarkService } from './engine/landmarkService';
 import { TileEngine } from './engine/tileEngine';
 import type {
   AudioTrackInfo,
@@ -76,6 +77,7 @@ const DEFAULT_SETTINGS: ReelSettings = {
   showGlow: true,
   showLeadingMarker: true,
   showLabels: true,
+  showLandmarks: true,
   showSafeZoneGuide: false,
   showOutroCard: true,
   cameraMode: 'follow',
@@ -130,11 +132,23 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const tileRedrawFlagRef = useRef(false);
+  const [landmarksLoadedCount, setLandmarksLoadedCount] = useState(0);
 
   const tileEngine = useMemo(
     () =>
       new TileEngine(() => {
         tileRedrawFlagRef.current = true;
+      }),
+    []
+  );
+
+  const landmarkService = useMemo(
+    () =>
+      new LandmarkService(() => {
+        setLandmarksLoadedCount((prev) => {
+          const next = prev + 1;
+          return next;
+        });
       }),
     []
   );
@@ -151,6 +165,7 @@ export function App() {
       workerRef.current = null;
       exportAbortRef.current?.abort();
       tileEngine.clear();
+      landmarkService.clear();
     };
     window.addEventListener('beforeunload', clearMemoryOnUnload);
     window.addEventListener('pagehide', clearMemoryOnUnload);
@@ -159,7 +174,7 @@ export function App() {
       window.removeEventListener('pagehide', clearMemoryOnUnload);
       clearMemoryOnUnload();
     };
-  }, [tileEngine]);
+  }, [landmarkService, tileEngine]);
 
   // Filter trips by year, date range, and min distance
   const yearFilteredTrips = useMemo(() => {
@@ -212,6 +227,14 @@ export function App() {
     progressRef.current = progress;
   }, [progress]);
 
+  // Politely prefetch copyright-cleared Wikimedia landmark photos when enabled
+  useEffect(() => {
+    if (!settings.showLandmarks || activeTrips.length === 0) return;
+    void landmarkService.prefetchTrips(activeTrips, settings.homeMask, 14).then(() => {
+      setLandmarksLoadedCount(landmarkService.getLoadedCount());
+    });
+  }, [activeTrips, landmarkService, settings.homeMask, settings.showLandmarks]);
+
   // Latest frame state ref for click-to-pick Home Mask coordinate
   const lastCamRef = useRef(plan.overviewCamera);
 
@@ -248,6 +271,7 @@ export function App() {
             width: previewDims.width,
             height: previewDims.height,
             tileEngine,
+            landmarkService,
             plan,
             settings,
             progress: progressRef.current,
@@ -265,13 +289,15 @@ export function App() {
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [activeTrips.length, isDemo, isExporting, plan, previewDims.height, previewDims.width, settings, tileEngine]);
+  }, [activeTrips.length, isDemo, isExporting, landmarkService, plan, previewDims.height, previewDims.width, settings, tileEngine]);
 
   const handleResetAll = useCallback(() => {
     workerRef.current?.terminate();
     workerRef.current = null;
     exportAbortRef.current?.abort();
     tileEngine.clear();
+    landmarkService.clear();
+    setLandmarksLoadedCount(0);
 
     const freshDemo = createSyntheticDemoData(2026);
     setTimelineData(freshDemo);
@@ -291,7 +317,7 @@ export function App() {
     setProgress(0);
     setIsPlaying(true);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [tileEngine]);
+  }, [landmarkService, tileEngine]);
 
   const handleParseFile = useCallback((file: File) => {
     setParseError(null);
@@ -327,6 +353,8 @@ export function App() {
           selectedYear: bestYear,
           dateFrom: '',
           dateTo: '',
+          // Privacy-first default: keep landmark lookup OFF for personal files until user opts in
+          showLandmarks: false,
           homeMask: {
             ...prev.homeMask,
             center: prev.homeMask.center ?? autoHome,
@@ -428,6 +456,7 @@ export function App() {
         trips: activeTrips,
         settings,
         tileEngine,
+        landmarkService,
         isDemo,
         audioTrack,
         signal: controller.signal,
@@ -454,7 +483,7 @@ export function App() {
       setIsExporting(false);
       exportAbortRef.current = null;
     }
-  }, [activeTrips, audioTrack, isDemo, selectedFormat, settings, tileEngine]);
+  }, [activeTrips, audioTrack, isDemo, landmarkService, selectedFormat, settings, tileEngine]);
 
   const handleCancelExport = useCallback(() => {
     exportAbortRef.current?.abort();
@@ -1079,6 +1108,31 @@ export function App() {
                       }
                     />
                   </label>
+                  <label className="toggle-row">
+                    <span>Famous Landmark Photos (Free CC)</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.showLandmarks}
+                      onChange={(e) =>
+                        setSettings((p) => ({ ...p, showLandmarks: e.target.checked }))
+                      }
+                    />
+                  </label>
+                  {settings.showLandmarks ? (
+                    <div style={{ fontSize: 10, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                      {landmarksLoadedCount > 0
+                        ? `${landmarkService.getLoadedCount()} copyright-cleared Wikimedia photo(s) ready with author credit. `
+                        : 'Looking up Public Domain / CC photos via Wikimedia… '}
+                      {!isDemo && 'Uses rounded ~11 km city-level coordinates only (skips Home Mask).'}
+                    </div>
+                  ) : (
+                    !isDemo && (
+                      <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                        Off by default for personal files. Enable to fetch free CC landmark photos
+                        using rounded ~11 km city coordinates (Home Mask skipped).
+                      </div>
+                    )
+                  )}
                   <label className="toggle-row">
                     <span>&ldquo;Year Wrapped&rdquo; Outro Stats Card</span>
                     <input

@@ -22,6 +22,7 @@ A **100% client-side**, privacy-first web application that transforms any Google
   - **Filtered & Masked GIS Data (`.geojson` / `.gpx`)**
 - **Local Background Audio Muxing:** Optional `.mp3` / `.wav` track processed locally with smooth fade-out.
 - **4 Free, Keyless, CORS-Safe Map Themes:** Dark Canvas Neon (Esri Dark Gray + Labels), Satellite Cinematic (Esri World Imagery), Clean Light Atlas (Esri Light Gray + Labels), and Terrain / Topo (Esri World Topo Map) with always-visible compliant attribution.
+- **Copyright-Safe Landmark Photo Cards ($0 Free Sources):** Highlights famous landmarks (or local places) with a floating photo card near the active dot using free **Wikipedia & Wikimedia Commons** APIs — strictly filtered to **Public Domain, CC0, CC BY, and CC BY-SA** images with author & license credits rendered inside every card. Default OFF for personal files until enabled (rounds coordinates to ~11 km and skips the Home Privacy Mask).
 - **Rich Visual Controls:** Per-trip neon palettes, transport-mode coloring, custom gradients, line thickness, route glow, pulsing marker, dynamic follow vs. fixed overview camera, trip manager checkboxes, and optional Year Wrapped Outro Stats Card.
 
 ## Local Development

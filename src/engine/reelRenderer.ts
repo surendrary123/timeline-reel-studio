@@ -5,7 +5,13 @@ import {
   TRANSPORT_MODE_COLORS,
   TRANSPORT_MODE_LABELS,
 } from '../config/styles';
-import type { ActivityKind, ReelSettings, Trip, YearSummaryStats } from '../types/timeline';
+import type {
+  ActivityKind,
+  LandmarkCardData,
+  ReelSettings,
+  Trip,
+  YearSummaryStats,
+} from '../types/timeline';
 import {
   computeTripsWorldBounds,
   computeWorldBounds,
@@ -16,6 +22,7 @@ import {
   latLngToWorld,
 } from '../utils/geo';
 import { computeYearSummary } from '../utils/privacy';
+import { LandmarkService } from './landmarkService';
 import { TileEngine } from './tileEngine';
 
 export interface TripScheduleEntry {
@@ -881,11 +888,156 @@ function drawOutroStatsCard(
   ctx.restore();
 }
 
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number
+) {
+  const iw = img.naturalWidth;
+  const ih = img.naturalHeight;
+  if (!iw || !ih) return;
+  const srcRatio = iw / ih;
+  const dstRatio = dw / dh;
+  let sx = 0;
+  let sy = 0;
+  let sw = iw;
+  let sh = ih;
+  if (srcRatio > dstRatio) {
+    sw = ih * dstRatio;
+    sx = (iw - sw) / 2;
+  } else {
+    sh = iw / dstRatio;
+    sy = (ih - sh) / 2;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
+/**
+ * Draw a sleek floating Landmark / Place Photo Card near the active route dot.
+ * Always displays the Wikimedia Commons license + creator credit inside the card
+ * so exported videos, GIFs, and posters remain 100% copyright-compliant.
+ */
+function drawLandmarkCard(
+  ctx: CanvasRenderingContext2D,
+  card: LandmarkCardData,
+  anchorX: number,
+  anchorY: number,
+  accentColor: string,
+  width: number,
+  height: number,
+  isDark: boolean,
+  isVertical: boolean,
+  alpha: number
+) {
+  if (alpha <= 0.02 || card.status !== 'loaded') return;
+  const minDim = Math.min(width, height);
+  const scale = minDim / 1080;
+
+  const cardW = Math.round(scale * (isVertical ? 268 : 244));
+  const imgH = Math.round(scale * (isVertical ? 148 : 132));
+  const metaH = Math.round(scale * 76);
+  const cardH = imgH + metaH;
+
+  // Smart placement: prefer above-right of dot, flip if close to canvas/HUD edges
+  const marginX = isVertical ? Math.round(width * 0.058) : Math.round(width * 0.04);
+  const safeTop = isVertical ? Math.round(height * 0.175) : Math.round(height * 0.16);
+  const safeBottom = isVertical ? Math.round(height * 0.67) : Math.round(height * 0.78);
+  const rightSafe = isVertical ? width - marginX - Math.round(width * 0.06) : width - marginX;
+
+  let cardX = anchorX + scale * 28;
+  if (cardX + cardW > rightSafe) {
+    cardX = anchorX - cardW - scale * 28;
+  }
+  cardX = Math.max(marginX, Math.min(rightSafe - cardW, cardX));
+
+  let cardY = anchorY - cardH - scale * 26;
+  if (cardY < safeTop) {
+    cardY = anchorY + scale * 28;
+  }
+  cardY = Math.max(safeTop, Math.min(safeBottom - cardH, cardY));
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Subtle leader connector line from dot to card corner
+  const targetX = Math.max(cardX + scale * 18, Math.min(cardX + cardW - scale * 18, anchorX));
+  const targetY = cardY < anchorY ? cardY + cardH : cardY;
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = Math.max(1.5, scale * 2.2);
+  ctx.beginPath();
+  ctx.moveTo(anchorX, anchorY);
+  ctx.lineTo(targetX, targetY);
+  ctx.stroke();
+
+  // Elevated card shadow & container
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = scale * 24;
+  ctx.shadowOffsetY = scale * 8;
+  roundRectPath(ctx, cardX, cardY, cardW, cardH, scale * 18);
+  ctx.fillStyle = isDark ? 'rgba(9, 13, 22, 0.9)' : 'rgba(255, 255, 255, 0.94)';
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  // Clipped photo thumbnail at top
+  ctx.save();
+  roundRectPath(ctx, cardX, cardY, cardW, imgH, scale * 18);
+  ctx.clip();
+  // Square off bottom corners of the photo inside the card
+  ctx.fillStyle = isDark ? '#0b101b' : '#e2e8f0';
+  ctx.fillRect(cardX, cardY + imgH - scale * 18, cardW, scale * 18);
+  drawCoverImage(ctx, card.img, cardX, cardY, cardW, imgH);
+  // Subtle bottom gradient inside photo for crisp separation
+  const shade = ctx.createLinearGradient(0, cardY + imgH * 0.55, 0, cardY + imgH);
+  shade.addColorStop(0, 'rgba(0,0,0,0)');
+  shade.addColorStop(1, 'rgba(7,10,18,0.52)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(cardX, cardY + imgH * 0.55, cardW, imgH * 0.45);
+  ctx.restore();
+
+  // Crisp glowing border around card
+  roundRectPath(ctx, cardX, cardY, cardW, cardH, scale * 18);
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = Math.max(1.5, scale * 2.2);
+  ctx.stroke();
+
+  // Place title, short subtitle, and compliant license credit
+  const textX = cardX + scale * 13;
+  const maxTextW = cardW - scale * 26;
+  const textPrimary = isDark ? '#f8fafc' : '#0f172a';
+  const textMuted = isDark ? 'rgba(203, 213, 225, 0.78)' : 'rgba(51, 65, 85, 0.8)';
+  const creditColor = isDark ? 'rgba(148, 163, 184, 0.82)' : 'rgba(71, 85, 105, 0.82)';
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = textPrimary;
+  ctx.font = `800 ${Math.round(scale * 17)}px system-ui, -apple-system, sans-serif`;
+  ctx.fillText(card.title, textX, cardY + imgH + scale * 10, maxTextW);
+
+  if (card.description) {
+    ctx.fillStyle = textMuted;
+    ctx.font = `500 ${Math.round(scale * 12.5)}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(card.description, textX, cardY + imgH + scale * 32, maxTextW);
+  }
+
+  // Mandatory CC / Public Domain photo credit
+  const creditText = `© ${card.artist} · ${card.license}`;
+  ctx.fillStyle = creditColor;
+  ctx.font = `600 ${Math.round(scale * 10.5)}px system-ui, -apple-system, sans-serif`;
+  ctx.fillText(creditText, textX, cardY + imgH + scale * 52, maxTextW);
+
+  ctx.restore();
+}
+
 export interface RenderOptions {
   ctx: CanvasRenderingContext2D;
   width: number;
   height: number;
   tileEngine: TileEngine;
+  landmarkService?: LandmarkService;
   plan: TimelinePlan;
   settings: ReelSettings;
   progress: number;
@@ -903,6 +1055,7 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
     width,
     height,
     tileEngine,
+    landmarkService,
     plan,
     settings,
     progress,
@@ -936,6 +1089,13 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
 
   // 3. Draw Routes
   const baseLineW = Math.max(2.2, scale * 5.2 * settings.lineWidth);
+  let activeLandmarkToDraw: {
+    card: LandmarkCardData;
+    sx: number;
+    sy: number;
+    color: string;
+    alpha: number;
+  } | null = null;
 
   for (let i = 0; i < plan.entries.length; i++) {
     const entry = plan.entries[i];
@@ -1002,6 +1162,40 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
     if (isActive && headScreen && settings.showLeadingMarker) {
       drawLeadingMarker(ctx, headScreen.sx, headScreen.sy, entry.color, scale, elapsedSec, entry.trip.activity);
     }
+
+    // Queue copyright-cleared Landmark Photo Card near active route dot
+    if (isActive && headScreen && settings.showLandmarks && landmarkService && !isPoster) {
+      const card = landmarkService.getCached(entry.trip);
+      if (card && card.status === 'loaded') {
+        // Smooth fade in during first 15%, hold, smooth fade out in last 14%
+        const fadeIn = Math.min(1, state.activeTripProgress / 0.16);
+        const fadeOut = Math.min(1, (1 - state.activeTripProgress) / 0.14);
+        const cardAlpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
+        activeLandmarkToDraw = {
+          card,
+          sx: headScreen.sx,
+          sy: headScreen.sy,
+          color: entry.color,
+          alpha: cardAlpha,
+        };
+      }
+    }
+  }
+
+  // 3b. Draw floating Landmark Photo Card cleanly above routes & below HUD
+  if (activeLandmarkToDraw) {
+    drawLandmarkCard(
+      ctx,
+      activeLandmarkToDraw.card,
+      activeLandmarkToDraw.sx,
+      activeLandmarkToDraw.sy,
+      activeLandmarkToDraw.color,
+      width,
+      height,
+      style.isDark,
+      settings.aspectRatio === '9:16',
+      activeLandmarkToDraw.alpha
+    );
   }
 
   // 4. Optional Reels Safe-Zone Guide (preview only, NEVER exported)

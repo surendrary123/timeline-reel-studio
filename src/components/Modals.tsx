@@ -74,6 +74,28 @@ export function PrivacyModal({ open, onClose }: ModalProps) {
         </div>
 
         <div className="modal-step">
+          <strong>Copyright-Safe Free Sources ($0 / Zero API Keys):</strong>
+          <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+            <li>
+              <strong>Map Imagery:</strong> Keyless Esri World Dark Gray / Light Gray / World
+              Imagery / World Topo tiles with visible attribution rendered on every frame and export.
+            </li>
+            <li>
+              <strong>Landmark Photos (Optional):</strong> Fetched from{' '}
+              <strong>Wikipedia &amp; Wikimedia Commons</strong> and strictly filtered to{' '}
+              <strong>Public Domain, CC0, CC BY, and CC BY-SA</strong> licenses only (NC/ND/Fair
+              Use/All-Rights-Reserved photos are rejected). Author &amp; license credit is displayed
+              right inside every photo card.
+            </li>
+            <li>
+              <strong>Privacy for Landmarks:</strong> Disabled by default for personal files. When
+              enabled, coordinates are rounded to ~11 km (<code>0.1°</code>) and points inside your
+              Home Privacy Mask are never queried.
+            </li>
+          </ul>
+        </div>
+
+        <div className="modal-step">
           <strong>Transparent Anonymous Usage Analytics:</strong>
           <p style={{ margin: '6px 0 0' }}>
             We only count anonymous page visits and export format counts (by hour/day) with no

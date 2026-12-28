@@ -14,6 +14,7 @@ import { ASPECT_RATIOS, MAP_STYLES } from '../config/styles';
 import type { AudioTrackInfo, ExportFormat, ReelSettings, Trip } from '../types/timeline';
 import { buildGeoJson, buildGpx, triggerBlobDownload } from '../utils/gisExport';
 import { buildTimelinePlan, getPrefetchCameras, renderReelFrame } from './reelRenderer';
+import { LandmarkService } from './landmarkService';
 import { TileEngine } from './tileEngine';
 
 export interface ExportProgressUpdate {
@@ -36,6 +37,7 @@ export interface ExportJobParams {
   trips: Trip[];
   settings: ReelSettings;
   tileEngine: TileEngine;
+  landmarkService?: LandmarkService;
   isDemo: boolean;
   audioTrack: AudioTrackInfo | null;
   signal: AbortSignal;
@@ -98,7 +100,7 @@ async function exportWithMediabunny(
     return null;
   }
 
-  const { trips, settings, tileEngine, isDemo, audioTrack, signal, onProgress } = params;
+  const { trips, settings, tileEngine, landmarkService, isDemo, audioTrack, signal, onProgress } = params;
   const offscreen = document.createElement('canvas');
   offscreen.width = width;
   offscreen.height = height;
@@ -111,15 +113,20 @@ async function exportWithMediabunny(
   onProgress({
     phase: 'preparing',
     progress: 6,
-    detail: 'Caching map tiles along route before encoding…',
+    detail: 'Caching map tiles & landmark photos before encoding…',
   });
-  await tileEngine.prefetchViewport(
-    style,
-    width,
-    height,
-    getPrefetchCameras(plan, width, height, settings),
-    4200
-  );
+  await Promise.all([
+    tileEngine.prefetchViewport(
+      style,
+      width,
+      height,
+      getPrefetchCameras(plan, width, height, settings),
+      4200
+    ),
+    settings.showLandmarks && landmarkService
+      ? landmarkService.prefetchTrips(trips, settings.homeMask, 14)
+      : Promise.resolve(),
+  ]);
   if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError');
 
   const target = new BufferTarget();
@@ -174,6 +181,7 @@ async function exportWithMediabunny(
         width,
         height,
         tileEngine,
+        landmarkService,
         plan,
         settings,
         progress,
@@ -274,7 +282,7 @@ async function exportWithMediaRecorder(
   height: number,
   preferMp4: boolean
 ): Promise<ExportResult> {
-  const { trips, settings, tileEngine, isDemo, signal, onProgress } = params;
+  const { trips, settings, tileEngine, landmarkService, isDemo, signal, onProgress } = params;
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('This browser supports neither WebCodecs nor MediaRecorder video export.');
   }
@@ -338,6 +346,7 @@ async function exportWithMediaRecorder(
         width,
         height,
         tileEngine,
+        landmarkService,
         plan,
         settings,
         progress,
@@ -382,7 +391,7 @@ async function exportWithMediaRecorder(
 
 /** Fast looping Animated GIF export using gifenc inside a Web Worker */
 async function exportAnimatedGif(params: ExportJobParams): Promise<ExportResult> {
-  const { trips, settings, tileEngine, isDemo, signal, onProgress } = params;
+  const { trips, settings, tileEngine, landmarkService, isDemo, signal, onProgress } = params;
   const baseDims = ASPECT_RATIOS[settings.aspectRatio].dimensionsByTier['1080p'];
 
   // Scale down cleanly to keep GIF file sizes snappy & shareable (~480–640px wide)
@@ -403,15 +412,20 @@ async function exportAnimatedGif(params: ExportJobParams): Promise<ExportResult>
   onProgress({
     phase: 'preparing',
     progress: 8,
-    detail: 'Caching map tiles for looping GIF…',
+    detail: 'Caching map tiles & landmark photos for looping GIF…',
   });
-  await tileEngine.prefetchViewport(
-    style,
-    width,
-    height,
-    getPrefetchCameras(plan, width, height, settings),
-    3500
-  );
+  await Promise.all([
+    tileEngine.prefetchViewport(
+      style,
+      width,
+      height,
+      getPrefetchCameras(plan, width, height, settings),
+      3500
+    ),
+    settings.showLandmarks && landmarkService
+      ? landmarkService.prefetchTrips(trips, settings.homeMask, 14)
+      : Promise.resolve(),
+  ]);
   if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError');
 
   const worker = new Worker(new URL('../workers/gifEncoder.worker.ts', import.meta.url), {
@@ -447,6 +461,7 @@ async function exportAnimatedGif(params: ExportJobParams): Promise<ExportResult>
         width,
         height,
         tileEngine,
+        landmarkService,
         plan,
         settings,
         progress,
