@@ -48,6 +48,7 @@ import {
 } from './engine/reelRenderer';
 import { LandmarkService } from './engine/landmarkService';
 import { PlaceNameService } from './engine/placeNameService';
+import { RoutingService } from './engine/routingService';
 import { TileEngine } from './engine/tileEngine';
 import type {
   ActivityKind,
@@ -60,13 +61,7 @@ import type {
   WorkerResponseMessage,
 } from './types/timeline';
 import { trackExportCompleted, trackTimelineLoaded } from './utils/analytics';
-import {
-  buildCumulativeDistances,
-  formatBytes,
-  formatKm,
-  formatMonthDay,
-  interpolateArcPoints,
-} from './utils/geo';
+import { formatBytes, formatKm, formatMonthDay } from './utils/geo';
 import { applyHomeMask, detectMostVisitedCoord } from './utils/privacy';
 
 type InspectorTab = 'data' | 'style' | 'privacy' | 'trips' | 'export';
@@ -127,6 +122,7 @@ export function App() {
   const [manualDate, setManualDate] = useState('2026-05-15');
   const [manualMode, setManualMode] = useState<ActivityKind>('TRAIN');
   const [manualLabel, setManualLabel] = useState('');
+  const [isAddingManual, setIsAddingManual] = useState(false);
 
   // Worker parsing state
   const [isParsing, setIsParsing] = useState(false);
@@ -198,6 +194,9 @@ export function App() {
     []
   );
 
+  const routingService = useMemo(() => new RoutingService(), []);
+  const enrichedIdsRef = useRef<Set<string>>(new Set());
+
   // Fire anonymous demo event once on mount if analytics configured
   useEffect(() => {
     trackTimelineLoaded('demo');
@@ -212,6 +211,8 @@ export function App() {
       tileEngine.clear();
       landmarkService.clear();
       placeNameService.clear();
+      routingService.clear();
+      enrichedIdsRef.current.clear();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
     window.addEventListener('beforeunload', clearMemoryOnUnload);
@@ -221,7 +222,7 @@ export function App() {
       window.removeEventListener('pagehide', clearMemoryOnUnload);
       clearMemoryOnUnload();
     };
-  }, [landmarkService, placeNameService, tileEngine]);
+  }, [landmarkService, placeNameService, routingService, tileEngine]);
 
   // Filter trips by year, date range, and min distance
   const yearFilteredTrips = useMemo(() => {
@@ -280,7 +281,54 @@ export function App() {
     progressRef.current = progress;
   }, [progress]);
 
-  // Politely prefetch town/village names + copyright-cleared Wikimedia landmark photos when enabled
+  // Politely enrich sparse 2-point Google Timeline land segments onto real OSRM road paths
+  useEffect(() => {
+    if (!settings.showLandmarks || isDemo || activeTrips.length === 0) return;
+    const candidates = activeTrips
+      .filter((t) => !enrichedIdsRef.current.has(t.id) && routingService.needsRoadEnrichment(t))
+      .slice(0, 8);
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      const updates = new Map<string, { points: Trip['points']; cumDistKm: number[]; distanceKm: number }>();
+      for (const trip of candidates) {
+        if (cancelled) return;
+        enrichedIdsRef.current.add(trip.id);
+        const start = trip.points[0];
+        const end = trip.points[trip.points.length - 1];
+        const routed = await routingService.buildRoutePoints(
+          { lat: start.lat, lng: start.lng },
+          { lat: end.lat, lng: end.lng },
+          trip.startTime,
+          trip.endTime,
+          trip.activity
+        );
+        if (routed.usedRealRoad && routed.points.length > trip.points.length) {
+          updates.set(trip.id, {
+            points: routed.points,
+            cumDistKm: routed.cumDistKm,
+            distanceKm: routed.distanceKm,
+          });
+        }
+      }
+      if (!cancelled && updates.size > 0) {
+        setTimelineData((prev) => ({
+          ...prev,
+          trips: prev.trips.map((t) => {
+            const u = updates.get(t.id);
+            return u ? { ...t, ...u } : t;
+          }),
+        }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTrips, isDemo, routingService, settings.showLandmarks]);
+
+  // Politely prefetch town/village/local area names + copyright-cleared Wikimedia landmark photos when enabled
   useEffect(() => {
     if (!settings.showLandmarks || activeTrips.length === 0) return;
     let cancelled = false;
@@ -363,6 +411,8 @@ export function App() {
     tileEngine.clear();
     landmarkService.clear();
     placeNameService.clear();
+    routingService.clear();
+    enrichedIdsRef.current.clear();
     setLandmarksLoadedCount(0);
     setPlacesLoadedCount(0);
     showToast('Cleared all timeline data from browser RAM.', 'info');
@@ -387,7 +437,7 @@ export function App() {
     setProgress(0);
     setIsPlaying(true);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [landmarkService, placeNameService, showToast, tileEngine]);
+  }, [landmarkService, placeNameService, routingService, showToast, tileEngine]);
 
   const parseSingleFileAsync = useCallback((file: File, labelPrefix?: string): Promise<ParsedTimelineResult> => {
     return new Promise((resolve, reject) => {
@@ -555,7 +605,7 @@ export function App() {
     setImportMode('none');
   }, [handleParseFiles, pastedJson]);
 
-  const handleAddManualTrip = useCallback(() => {
+  const handleAddManualTrip = useCallback(async () => {
     const fromCity = POPULAR_CITIES[manualFromIdx];
     const toCity = POPULAR_CITIES[manualToIdx];
     if (!fromCity || !toCity || fromCity.name === toCity.name) {
@@ -565,82 +615,108 @@ export function App() {
       return;
     }
     setParseError(null);
+    setIsAddingManual(true);
     const startMs = Date.parse(`${manualDate}T09:00:00`) || Date.now();
     const endMs = startMs + 4 * 3600 * 1000;
     const year = new Date(startMs).getFullYear();
     const tripTitle =
       manualLabel.trim() || `${fromCity.name.split(',')[0]} → ${toCity.name.split(',')[0]}`;
 
-    const points = interpolateArcPoints(
-      { lat: fromCity.lat, lng: fromCity.lng, time: startMs },
-      { lat: toCity.lat, lng: toCity.lng, time: endMs },
-      24,
-      manualMode === 'FLIGHT' ? 0.14 : 0.04
-    );
-    const cumDistKm = buildCumulativeDistances(points);
-    const distanceKm = cumDistKm[cumDistKm.length - 1] ?? 0;
+    if (!routingService.isWaterAllowed(manualMode)) {
+      showToast(`Calculating real on-land route for ${tripTitle}…`, 'info');
+    }
 
-    const baseTrips = isDemo ? [] : timelineData.trips;
-    const newTrip: Trip = {
-      id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      year,
-      startTime: startMs,
-      endTime: endMs,
-      distanceKm,
-      points,
-      cumDistKm,
-      activity: manualMode,
-      label: tripTitle,
-      colorIndex: baseTrips.length,
-      isDemo: false,
-    };
-    const merged = [...baseTrips, newTrip].sort((a, b) => a.startTime - b.startTime);
-    const yearTrips = merged.filter((t) => t.year === year);
-    const insertedIdx = yearTrips.findIndex((t) => t.id === newTrip.id);
-    const totalCount = yearTrips.length;
-    const newTripPositionRatio =
-      yearTrips.length > 1 ? Math.max(0, (insertedIdx / yearTrips.length) * 0.82) : 0;
-    const years = Array.from(new Set(merged.map((t) => t.year))).sort((a, b) => b - a);
+    try {
+      const routed = await routingService.buildRoutePoints(
+        { lat: fromCity.lat, lng: fromCity.lng },
+        { lat: toCity.lat, lng: toCity.lng },
+        startMs,
+        endMs,
+        manualMode
+      );
 
-    setTimelineData({
-      trips: merged,
-      stats: {
-        fileName: 'Manual Route Builder',
-        fileSizeBytes: 0,
-        schema: 'mixed',
-        totalPointsRead: merged.reduce((s, t) => s + t.points.length, 0),
-        totalTripsExtracted: merged.length,
-        years,
-        parseDurationMs: 0,
-      },
-    });
+      const baseTrips = isDemo ? [] : timelineData.trips;
+      const newTrip: Trip = {
+        id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        year,
+        startTime: startMs,
+        endTime: endMs,
+        distanceKm: routed.distanceKm,
+        points: routed.points,
+        cumDistKm: routed.cumDistKm,
+        activity: manualMode,
+        label: tripTitle,
+        colorIndex: baseTrips.length,
+        isDemo: false,
+      };
+      const merged = [...baseTrips, newTrip].sort((a, b) => a.startTime - b.startTime);
+      const yearTrips = merged.filter((t) => t.year === year);
+      const insertedIdx = yearTrips.findIndex((t) => t.id === newTrip.id);
+      const totalCount = yearTrips.length;
+      const newTripPositionRatio =
+        yearTrips.length > 1 ? Math.max(0, (insertedIdx / yearTrips.length) * 0.82) : 0;
+      const years = Array.from(new Set(merged.map((t) => t.year))).sort((a, b) => b - a);
 
-    setIsDemo(false);
-    setManualLabel('');
-    // Auto-chain next leg: From = previous To!
-    setManualFromIdx(manualToIdx);
-    const nextTo = (manualToIdx + 1) % POPULAR_CITIES.length;
-    setManualToIdx(nextTo);
+      setTimelineData({
+        trips: merged,
+        stats: {
+          fileName: 'Manual Route Builder',
+          fileSizeBytes: 0,
+          schema: 'mixed',
+          totalPointsRead: merged.reduce((s, t) => s + t.points.length, 0),
+          totalTripsExtracted: merged.length,
+          years,
+          parseDurationMs: 0,
+        },
+      });
 
-    // Advance date slightly so multiple manual trips stay chronologically ordered
-    const nextDateObj = new Date(startMs + 7 * 24 * 3600 * 1000);
-    setManualDate(nextDateObj.toISOString().slice(0, 10));
+      setIsDemo(false);
+      setManualLabel('');
+      // Auto-chain next leg: From = previous To!
+      setManualFromIdx(manualToIdx);
+      const nextTo = (manualToIdx + 1) % POPULAR_CITIES.length;
+      setManualToIdx(nextTo);
 
-    setSettings((prev) => ({
-      ...prev,
-      selectedYear: year,
-      minDistanceKm: 0,
-      dateFrom: '',
-      dateTo: '',
-      showLandmarks: true, // Manual trips use public city centers, zero private coords
-    }));
+      // Advance date slightly so multiple manual trips stay chronologically ordered
+      const nextDateObj = new Date(startMs + 7 * 24 * 3600 * 1000);
+      setManualDate(nextDateObj.toISOString().slice(0, 10));
 
-    // Jump straight to the newly added trip so user IMMEDIATELY sees it animate!
-    progressRef.current = newTripPositionRatio;
-    setProgress(newTripPositionRatio);
-    setIsPlaying(true);
-    showToast(`Added Trip #${totalCount}: ${tripTitle} (${formatKm(distanceKm)} km)`);
-  }, [isDemo, manualDate, manualFromIdx, manualLabel, manualMode, manualToIdx, showToast, timelineData.trips]);
+      setSettings((prev) => ({
+        ...prev,
+        selectedYear: year,
+        minDistanceKm: 0,
+        dateFrom: '',
+        dateTo: '',
+        showLandmarks: true, // Manual trips use public city centers, zero private coords
+      }));
+
+      // Jump straight to the newly added trip so user IMMEDIATELY sees it animate!
+      progressRef.current = newTripPositionRatio;
+      setProgress(newTripPositionRatio);
+      setIsPlaying(true);
+
+      const routeTag = routingService.isWaterAllowed(manualMode)
+        ? 'arc'
+        : routed.usedRealRoad
+          ? 'road route'
+          : 'direct fallback';
+      showToast(
+        `Added Trip #${totalCount}: ${tripTitle} (${formatKm(routed.distanceKm)} km · ${routeTag})`
+      );
+    } finally {
+      setIsAddingManual(false);
+    }
+  }, [
+    isDemo,
+    manualDate,
+    manualFromIdx,
+    manualLabel,
+    manualMode,
+    manualToIdx,
+    routingService,
+    showToast,
+    timelineData.trips,
+  ]);
 
   const handleRemoveTrip = useCallback(
     (tripId: string) => {
@@ -1139,9 +1215,10 @@ export function App() {
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      onClick={handleAddManualTrip}
+                      disabled={isAddingManual}
+                      onClick={() => void handleAddManualTrip()}
                     >
-                      <Plus size={13} /> Add Trip to Reel
+                      <Plus size={13} /> {isAddingManual ? 'Finding Land Route…' : 'Add Trip to Reel'}
                     </button>
                     {!isDemo && timelineData.stats.fileName === 'Manual Route Builder' && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>

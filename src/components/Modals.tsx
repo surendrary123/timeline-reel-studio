@@ -81,9 +81,15 @@ export function PrivacyModal({ open, onClose }: ModalProps) {
               Imagery / World Topo tiles with visible attribution rendered on every frame and export.
             </li>
             <li>
+              <strong>Real On-Land Routes (Optional):</strong> Land trips (Drive, Train, Bike,
+              Walk) snap onto real OpenStreetMap roads &amp; coastlines via free keyless{' '}
+              <strong>OSRM</strong> (<code>router.project-osrm.org</code>) so coastal legs never
+              cut across the ocean.
+            </li>
+            <li>
               <strong>Town / Village Names &amp; Landmark Photos (Optional):</strong> Names are
               resolved via free keyless <strong>BigDataCloud</strong> client-side geocoding
-              (rounded to ~5.5 km / <code>0.05°</code>), and landmark photos come from{' '}
+              (rounded to ~2.2 km / <code>0.02°</code>), and landmark photos come from{' '}
               <strong>Wikipedia &amp; Wikimedia Commons</strong> strictly filtered to{' '}
               <strong>Public Domain, CC0, CC BY, and CC BY-SA</strong> licenses only (NC/ND/Fair
               Use/All-Rights-Reserved photos are rejected). Author &amp; license credit is displayed

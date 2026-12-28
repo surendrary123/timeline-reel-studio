@@ -157,15 +157,15 @@ export function buildTimelinePlan(
     }
   }
 
-  const padX = Math.max((overviewBounds.maxX - overviewBounds.minX) * 0.08, 0.0012);
-  const padY = Math.max((overviewBounds.maxY - overviewBounds.minY) * 0.08, 0.0012);
+  const padX = Math.max((overviewBounds.maxX - overviewBounds.minX) * 0.06, 0.0008);
+  const padY = Math.max((overviewBounds.maxY - overviewBounds.minY) * 0.06, 0.0008);
   const paddedBounds = {
     minX: overviewBounds.minX - padX,
     maxX: overviewBounds.maxX + padX,
     minY: overviewBounds.minY - padY,
     maxY: overviewBounds.maxY + padY,
   };
-  const overviewCamera = fitBoundsToCamera(paddedBounds, safeW, safeH, 3.0, 13.4);
+  const overviewCamera = fitBoundsToCamera(paddedBounds, safeW, safeH, 3.8, 14.0);
 
   // Reserve ~2.5s at end for zoom-out + optional stats outro card
   const outroDurSec = settings.showOutroCard ? 3.2 : 2.3;
@@ -259,10 +259,10 @@ function getTripFocusCamera(
   const safeW = Math.max(200, width - safe.left - safe.right);
   const safeH = Math.max(200, height - safe.top - safe.bottom);
   const bounds = computeWorldBounds(trip.points);
-  // Tighter padding and higher maxZoom so local town-to-town rides stay crisp & readable
-  const padX = Math.max((bounds.maxX - bounds.minX) * 0.16, 0.0009);
-  const padY = Math.max((bounds.maxY - bounds.minY) * 0.16, 0.0009);
-  return fitBoundsToCamera(
+  // Crisp closer zoom framing so roads, coastlines, and local towns remain super clear
+  const padX = Math.max((bounds.maxX - bounds.minX) * 0.1, 0.0005);
+  const padY = Math.max((bounds.maxY - bounds.minY) * 0.1, 0.0005);
+  const cam = fitBoundsToCamera(
     {
       minX: bounds.minX - padX,
       maxX: bounds.maxX + padX,
@@ -271,9 +271,10 @@ function getTripFocusCamera(
     },
     safeW,
     safeH,
-    4.2,
-    13.8
+    5.0,
+    14.5
   );
+  return { ...cam, zoom: Math.min(14.5, cam.zoom + 0.35) };
 }
 
 export function evaluateFrameState(
@@ -1344,10 +1345,65 @@ export function renderReelFrame(opts: RenderOptions): FrameState {
       ctx.restore();
     }
 
-    // Optional trip label near active trip origin (uses resolved town/village name when available)
+    // Draw crisp resolved local area / town / village stop pins & labels along the active route
+    const localStops =
+      settings.showLabels && (isActive || isPoster) && placeNameService
+        ? placeNameService.getLocalStops(entry.trip)
+        : [];
+    if (localStops.length > 0) {
+      const placedBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
+      const stopFontSize = Math.round(scale * (isPoster ? 13 : 14));
+      ctx.save();
+      ctx.font = `700 ${stopFontSize}px system-ui, -apple-system, sans-serif`;
+
+      for (const stop of localStops) {
+        const w = latLngToWorld(stop.lat, stop.lng);
+        const s = worldToScreen(w.x, w.y, state.camera, width, height);
+        if (s.sx < 24 || s.sx > width - 24 || s.sy < 60 || s.sy > height - 80) continue;
+
+        const label = stop.name.toUpperCase();
+        const lw = ctx.measureText(label).width;
+        const bx = Math.max(18, Math.min(width - lw - 28, s.sx + scale * 10));
+        const by = Math.max(64, Math.min(height - 96, s.sy - scale * 11));
+        const bw = lw + scale * 14;
+        const bh = scale * 22;
+
+        // Avoid overlapping stop labels
+        const overlaps = placedBoxes.some(
+          (b) => bx < b.x + b.w + 6 && bx + bw + 6 > b.x && by < b.y + b.h + 4 && by + bh + 4 > b.y
+        );
+        if (overlaps) continue;
+        placedBoxes.push({ x: bx, y: by, w: bw, h: bh });
+
+        // Pin dot
+        ctx.beginPath();
+        ctx.arc(s.sx, s.sy, Math.max(3, scale * 5), 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = Math.max(1.5, scale * 2);
+        ctx.strokeStyle = entry.color;
+        ctx.stroke();
+
+        // Compact dark/light pill label
+        roundRectPath(ctx, bx, by, bw, bh, bh / 2);
+        ctx.fillStyle = style.isDark ? 'rgba(7, 10, 18, 0.82)' : 'rgba(255, 255, 255, 0.88)';
+        ctx.fill();
+        ctx.strokeStyle = entry.color;
+        ctx.lineWidth = Math.max(1, scale * 1.2);
+        ctx.stroke();
+
+        ctx.fillStyle = style.isDark ? '#f1f5f9' : '#0f172a';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx + scale * 7, by + bh / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+
+    // Fallback trip label near origin when local area stops aren't yet resolved
     const displayLabel =
       entry.trip.label ?? (placeNameService ? placeNameService.getRouteDisplay(entry.trip) : null);
-    if (settings.showLabels && (isActive || isPoster) && displayLabel && drawPts.length > 0) {
+    if (settings.showLabels && (isActive || isPoster) && displayLabel && drawPts.length > 0 && localStops.length === 0) {
       const anchor = drawPts[Math.floor(drawPts.length * (isPoster ? 0.5 : 0.0))];
       ctx.save();
       ctx.font = `700 ${Math.round(scale * 16)}px system-ui, -apple-system, sans-serif`;

@@ -31,8 +31,9 @@ export class PlaceNameService {
   }
 
   private getKey(lat: number, lng: number): string {
-    const rLat = (Math.round(lat * 20) / 20).toFixed(2);
-    const rLng = (Math.round(lng * 20) / 20).toFixed(2);
+    // 0.02° (~2.2 km) resolves real local areas, neighborhoods, towns, and villages
+    const rLat = (Math.round(lat * 50) / 50).toFixed(2);
+    const rLng = (Math.round(lng * 50) / 50).toFixed(2);
     return `${rLat},${rLng}`;
   }
 
@@ -67,6 +68,35 @@ export class PlaceNameService {
     return this.getCachedPoint(end.lat, end.lng)?.name ?? null;
   }
 
+  /** Return resolved local area / town / village labels along a trip (deduplicated) */
+  public getLocalStops(trip: Trip): Array<{ lat: number; lng: number; name: string }> {
+    const out: Array<{ lat: number; lng: number; name: string }> = [];
+    const seen = new Set<string>();
+    if (trip.points.length === 0) return out;
+
+    const sampleIdxs =
+      trip.points.length >= 12
+        ? [
+            0,
+            Math.floor(trip.points.length * 0.25),
+            Math.floor(trip.points.length * 0.5),
+            Math.floor(trip.points.length * 0.75),
+            trip.points.length - 1,
+          ]
+        : [0, trip.points.length - 1];
+
+    for (const idx of sampleIdxs) {
+      const pt = trip.points[idx];
+      const place = this.getCachedPoint(pt.lat, pt.lng);
+      if (!place) continue;
+      const key = place.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ lat: pt.lat, lng: pt.lng, name: place.name });
+    }
+    return out;
+  }
+
   public requestPoint(
     lat: number,
     lng: number,
@@ -85,21 +115,30 @@ export class PlaceNameService {
       }
     }
 
-    const rLat = Math.round(lat * 20) / 20;
-    const rLng = Math.round(lng * 20) / 20;
+    const rLat = Math.round(lat * 50) / 50;
+    const rLng = Math.round(lng * 50) / 50;
     const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${rLat}&longitude=${rLng}&localityLanguage=en`;
 
     const p = fetch(url, { referrerPolicy: 'no-referrer' })
       .then(async (res) => {
         if (!res.ok) return null;
         const data = (await res.json()) as BigDataCloudResponse;
-        const name = (data.locality || data.city || '').trim();
+        const locality = (data.locality || '').trim();
+        const city = (data.city || '').trim();
         const region = (data.principalSubdivision || data.countryName || '').trim();
+        // Prefer specific local area / village / town + city context when distinct
+        const name = locality || city;
         if (!name && !region) return null;
+        const displayShort =
+          locality && city && locality.toLowerCase() !== city.toLowerCase()
+            ? `${locality}, ${city}`
+            : name && region && name.toLowerCase() !== region.toLowerCase()
+              ? `${name}, ${region}`
+              : name || region;
         const place: ResolvedPlace = {
           name: name || region,
           region,
-          displayShort: name && region && name !== region ? `${name}, ${region}` : name || region,
+          displayShort,
         };
         this.cache.set(key, place);
         this.onUpdate?.();
@@ -123,7 +162,17 @@ export class PlaceNameService {
 
     for (const trip of trips.slice(0, limit)) {
       if (trip.points.length === 0) continue;
-      for (const pt of [trip.points[0], trip.points[trip.points.length - 1]]) {
+      const samplePoints =
+        trip.distanceKm > 80 && trip.points.length >= 12
+          ? [
+              trip.points[0],
+              trip.points[Math.floor(trip.points.length * 0.25)],
+              trip.points[Math.floor(trip.points.length * 0.5)],
+              trip.points[Math.floor(trip.points.length * 0.75)],
+              trip.points[trip.points.length - 1],
+            ]
+          : [trip.points[0], trip.points[trip.points.length - 1]];
+      for (const pt of samplePoints) {
         const key = this.getKey(pt.lat, pt.lng);
         if (seen.has(key) || this.cache.has(key)) continue;
         seen.add(key);

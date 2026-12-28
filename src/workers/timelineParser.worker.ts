@@ -201,8 +201,8 @@ function extractSemanticSegments(
         pointsRead += 2;
         if (straightDist > 0.15) {
           const pts =
-            straightDist > 30 || kind === 'FLIGHT'
-              ? interpolateArcPoints(startPt, endPt, 16, kind === 'FLIGHT' ? 0.12 : 0.03)
+            kind === 'FLIGHT' || kind === 'FERRY'
+              ? interpolateArcPoints(startPt, endPt, 18, kind === 'FLIGHT' ? 0.12 : 0.04)
               : [startPt, endPt];
           outSegments.push({
             points: pts,
@@ -300,9 +300,8 @@ function extractTimelineObjects(
 
       if (pts.length >= 2) {
         const finalPts =
-          pts.length === 2 &&
-          (haversineKm(pts[0].lat, pts[0].lng, pts[1].lat, pts[1].lng) > 30 || kind === 'FLIGHT')
-            ? interpolateArcPoints(pts[0], pts[1], 16, kind === 'FLIGHT' ? 0.12 : 0.03)
+          pts.length === 2 && (kind === 'FLIGHT' || kind === 'FERRY')
+            ? interpolateArcPoints(pts[0], pts[1], 18, kind === 'FLIGHT' ? 0.12 : 0.04)
             : pts;
 
         outSegments.push({
