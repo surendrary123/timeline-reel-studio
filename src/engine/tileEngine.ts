@@ -145,12 +145,13 @@ export class TileEngine {
         const tile = this.getOrLoadTile(style, layer, targetZ, tx, ty);
         if (tile && tile.status === 'loaded') {
           try {
+            // Smooth floating-point coordinates eliminate 1px tile/label shaking while panning!
             ctx.drawImage(
               tile.img,
-              Math.floor(destX),
-              Math.floor(destY),
-              Math.ceil(drawTileSize) + 1,
-              Math.ceil(drawTileSize) + 1
+              destX,
+              destY,
+              drawTileSize + 0.6,
+              drawTileSize + 0.6
             );
           } catch {
             // ignore decode errors
@@ -174,10 +175,10 @@ export class TileEngine {
                 localY * srcH,
                 srcW,
                 srcH,
-                Math.floor(destX),
-                Math.floor(destY),
-                Math.ceil(drawTileSize) + 1,
-                Math.ceil(drawTileSize) + 1
+                destX,
+                destY,
+                drawTileSize + 0.6,
+                drawTileSize + 0.6
               );
             } catch {
               // ignore

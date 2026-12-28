@@ -160,8 +160,10 @@ export function buildTimelinePlan(
     }
   }
 
-  const padX = Math.max((overviewBounds.maxX - overviewBounds.minX) * 0.04, 0.0005);
-  const padY = Math.max((overviewBounds.maxY - overviewBounds.minY) * 0.04, 0.0005);
+  // Clamp zoom to keep labels crisp, and avoid sub-pixel rounding jitter during smooth pan
+  const effectivePad = settings.aspectRatio === '9:16' ? 0.04 : 0.035;
+  const padX = Math.max((overviewBounds.maxX - overviewBounds.minX) * effectivePad, 0.00045);
+  const padY = Math.max((overviewBounds.maxY - overviewBounds.minY) * effectivePad, 0.00045);
   const paddedBounds = {
     minX: overviewBounds.minX - padX,
     maxX: overviewBounds.maxX + padX,
@@ -805,8 +807,10 @@ function buildVisitedTimelineRows(
     }
 
     if (!startName && !endName) {
-      const fallback = trip.label ?? `Stop ${i + 1}`;
-      pushPlace(fallback, entry.color, isActiveTrip);
+      // Never show generic placeholders like "STOP 1", "STOP 2" — only show real place names!
+      if (trip.label) {
+        pushPlace(trip.label, entry.color, isActiveTrip);
+      }
       continue;
     }
 
@@ -1114,13 +1118,16 @@ function drawHud(
   ctx.fillStyle = style.isDark ? 'rgba(226, 232, 240, 0.78)' : 'rgba(15, 23, 42, 0.76)';
   ctx.fillText(attrText, padX + scale * 12, attrY + attrPillH / 2 + 0.5, attrPillW - scale * 20);
 
-  // Subtle corner brand mark inside bottom-right safe area (desktop ratios only)
-  if (!isVertical) {
-    ctx.textAlign = 'right';
-    ctx.font = `700 ${Math.round(scale * 14)}px system-ui, -apple-system, sans-serif`;
-    ctx.fillStyle = style.isDark ? 'rgba(226,232,240,0.48)' : 'rgba(15,23,42,0.48)';
-    ctx.fillText('Timeline Reel Studio · 100% Local', width - padX, attrY + attrPillH / 2 + 0.5);
-  }
+  // Always display clean brand name on ALL aspect ratios (including 9:16, 4:5, 1:1, 16:9, 21:9)
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${Math.round(scale * (isVertical ? 18 : 16))}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = style.isDark ? 'rgba(241, 245, 249, 0.78)' : 'rgba(15, 23, 42, 0.74)';
+  ctx.fillText(
+    'Timeline Reel Studio',
+    width - padX,
+    isVertical ? topY + headerCardH + scale * 24 : attrY + attrPillH / 2 + 0.5
+  );
 
   ctx.restore();
 }

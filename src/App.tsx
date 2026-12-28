@@ -81,8 +81,8 @@ const DEFAULT_SETTINGS: ReelSettings = {
   dateFrom: '',
   dateTo: '',
   minDistanceKm: 1,
-  durationSec: 45,
-  fps: 60,
+  durationSec: 28,
+  fps: 30,
   resolution: '1080p',
   compression: 'balanced',
   aspectRatio: '9:16',
@@ -92,7 +92,7 @@ const DEFAULT_SETTINGS: ReelSettings = {
   gradientStart: '#00f5d4',
   gradientEnd: '#ff4d9d',
   lineWidth: 1.1,
-  zoomBoost: 1.1,
+  zoomBoost: 1.4,
   showGlow: true,
   showLeadingMarker: true,
   showLabels: true,
@@ -514,7 +514,7 @@ export function App() {
         smartMinKm = Math.max(2, Math.min(100, Math.round(sortedDists[targetIdx])));
       }
       const shownCount = yearTrips.filter((t) => t.distanceKm >= smartMinKm).length;
-      const smartDuration = Math.min(180, Math.max(40, Math.round(shownCount * 4.5)));
+      const smartDuration = Math.min(60, Math.max(28, Math.round(shownCount * 2.2)));
 
       setSettings((prev) => ({
         ...prev,
@@ -535,7 +535,7 @@ export function App() {
       setProgress(0);
       setIsPlaying(true);
       trackTimelineLoaded('user_file');
-      const bannerMsg = `Timeline loaded! (${yearTrips.length} trips for ${bestYear}, showing ${shownCount} ≥ ${smartMinKm} km at ${smartDuration}s). Check the video player — your animation is playing now.`;
+      const bannerMsg = `Timeline loaded! (${yearTrips.length} trips for ${bestYear}, showing ${shownCount} ≥ ${smartMinKm} km at ${smartDuration}s). Check the video player — tap "Enable Village, Town & City Names" above the map for real place names & photos!`;
       setUploadSuccessBanner(bannerMsg);
       showToast(bannerMsg);
     },
@@ -917,18 +917,19 @@ export function App() {
           </div>
         </div>
 
-        <div className="topbar-actions">
+        <div className={`topbar-actions ${isExporting ? 'export-locked' : ''}`}>
           <span className="trust-pill" title="All processing runs in local browser RAM">
             <ShieldCheck size={13} /> 100% Local · Zero Uploads
           </span>
-          <button className="btn btn-sm" onClick={() => setShowGuideModal(true)}>
+          <button className="btn btn-sm" disabled={isExporting} onClick={() => setShowGuideModal(true)}>
             <HelpCircle size={13} /> Export Guide
           </button>
-          <button className="btn btn-sm" onClick={() => setShowPrivacyModal(true)}>
+          <button className="btn btn-sm" disabled={isExporting} onClick={() => setShowPrivacyModal(true)}>
             <Lock size={13} /> Verify Privacy
           </button>
           <button
             className="btn btn-sm btn-danger"
+            disabled={isExporting}
             onClick={handleResetAll}
             title="Clear all parsed location data from memory"
           >
@@ -941,7 +942,13 @@ export function App() {
       <main className="studio-body">
         {/* CENTER STAGE */}
         <section className="stage-column" ref={stageRef}>
-          <div className="stage-toolbar">
+          {isExporting && (
+            <div className="export-lock-banner">
+              <Lock size={13} /> Exporting in progress — all settings are locked until complete or
+              cancelled.
+            </div>
+          )}
+          <div className={`stage-toolbar ${isExporting ? 'export-locked' : ''}`}>
             <div className="ratio-strip" role="tablist" aria-label="Aspect Ratio">
               {ASPECT_RATIO_LIST.map((preset) => (
                 <button
@@ -974,7 +981,7 @@ export function App() {
             </div>
           </div>
 
-          {!isDemo && !settings.showLandmarks && !isPickingHome && (
+          {!isDemo && !settings.showLandmarks && !isPickingHome && !isExporting && (
             <div style={{ display: 'flex', justifyContent: 'center' }}>
               <button
                 type="button"
@@ -1023,7 +1030,7 @@ export function App() {
           </div>
 
           {/* PLAYBACK SCRUBBER */}
-          <div className="transport-bar">
+          <div className={`transport-bar ${isExporting ? 'export-locked' : ''}`}>
             <button
               className="btn btn-sm"
               onClick={() => setIsPlaying((v) => !v)}
@@ -1065,7 +1072,7 @@ export function App() {
 
         {/* RIGHT STUDIO INSPECTOR */}
         <aside className="inspector">
-          <nav className="inspector-tabs" aria-label="Studio Controls">
+          <nav className={`inspector-tabs ${isExporting ? 'export-locked' : ''}`} aria-label="Studio Controls">
             <button
               className={`tab-btn ${activeTab === 'data' ? 'active' : ''}`}
               onClick={() => setActiveTab('data')}
@@ -2159,7 +2166,7 @@ export function App() {
             {/* ---------- TAB: EXPORT ---------- */}
             {activeTab === 'export' && (
               <>
-                <div className="section-card">
+                <div className={`section-card ${isExporting ? 'export-locked' : ''}`}>
                   <div className="section-title">1-Click Platform Presets</div>
                   <div className="grid-3">
                     <button
@@ -2217,7 +2224,7 @@ export function App() {
                   </div>
                 </div>
 
-                <div className="section-card">
+                <div className={`section-card ${isExporting ? 'export-locked' : ''}`}>
                   <div className="section-title">Export Format</div>
                   <div className="grid-2">
                     {(
@@ -2258,7 +2265,7 @@ export function App() {
                   selectedFormat === 'png' ||
                   selectedFormat === 'jpg' ||
                   selectedFormat === 'gif') && (
-                  <div className="section-card">
+                  <div className={`section-card ${isExporting ? 'export-locked' : ''}`}>
                     <div className="section-title">Quality Settings</div>
 
                     <div className="field-group">
@@ -2355,12 +2362,29 @@ export function App() {
                               {Math.round(settings.durationSec * settings.fps).toLocaleString()}
                             </strong>{' '}
                             frames
-                            {settings.durationSec * settings.fps > 2400 && (
-                              <>
-                                {' '}
-                                — pick <strong>30 FPS</strong> for a <strong>2× faster</strong>{' '}
-                                export!
-                              </>
+                            {settings.durationSec * settings.fps > 1800 && (
+                              <div style={{ marginTop: 6 }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  style={{
+                                    borderColor: 'rgba(0, 245, 212, 0.5)',
+                                    background: 'rgba(0, 245, 212, 0.1)',
+                                    color: '#00f5d4',
+                                    width: '100%',
+                                  }}
+                                  onClick={() =>
+                                    setSettings((p) => ({
+                                      ...p,
+                                      fps: 30,
+                                      durationSec: Math.min(p.durationSec, 30),
+                                      resolution: p.resolution === '4k' ? '1080p' : p.resolution,
+                                    }))
+                                  }
+                                >
+                                  ⚡ Switch to Fast Export (30 FPS · ≤30s · ~6× faster)
+                                </button>
+                              </div>
                             )}
                           </div>
                         </div>
@@ -2370,7 +2394,7 @@ export function App() {
                 )}
 
                 {(selectedFormat === 'mp4' || selectedFormat === 'webm') && (
-                  <div className="section-card">
+                  <div className={`section-card ${isExporting ? 'export-locked' : ''}`}>
                     <div className="section-title">
                       <span>Background Audio (Optional)</span>
                       <Music size={13} />
@@ -2413,7 +2437,7 @@ export function App() {
                   </div>
                 )}
 
-                <div className="section-card">
+                <div className={`section-card ${isExporting ? 'export-locked' : ''}`}>
                   <div className="section-title">Output File Name</div>
                   <div className="field-group">
                     <input
