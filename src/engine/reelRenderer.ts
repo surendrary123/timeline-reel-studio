@@ -59,8 +59,8 @@ export interface FrameState {
   activeHasMode: boolean;
 }
 
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function easeInOutSine(t: number): number {
+  return -(Math.cos(Math.PI * t) - 1) / 2;
 }
 
 function easeOutCubic(t: number): number {
@@ -189,8 +189,8 @@ export function buildTimelinePlan(
     };
   }
 
-  // Weight duration per trip by sqrt(distance) clamped so short trips remain readable
-  const weights = trips.map((t) => Math.max(0.45, Math.min(2.6, Math.sqrt(Math.max(1, t.distanceKm)) / 14)));
+  // Smooth balanced trip weights so short trips never flash by in a split second!
+  const weights = trips.map((t) => Math.max(0.85, Math.min(2.2, Math.sqrt(Math.max(1, t.distanceKm)) / 14)));
   const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
 
   let cursor = 0;
@@ -360,26 +360,39 @@ export function evaluateFrameState(
 
   let camera = overviewCamera;
   if (settings.cameraMode === 'follow') {
-    const currCam = getTripFocusCamera(entry.trip, width, height, settings.aspectRatio, settings.zoomBoost);
-    const prevCam =
-      activeIdx > 0
-        ? getTripFocusCamera(entries[activeIdx - 1].trip, width, height, settings.aspectRatio, settings.zoomBoost)
-        : overviewCamera;
-    // Blend smoothly from previous trip camera during first 24% of the trip
-    const blend = Math.min(1, localFrac / 0.24);
-    const easedBlend = easeInOutCubic(blend);
-
-    // Track the moving dot closely so nearby village/town names & roads stay big and readable!
-    const leadWorld = latLngToWorld(sampled.lat, sampled.lng);
-    const baseX = prevCam.x + (currCam.x - prevCam.x) * easedBlend;
-    const baseY = prevCam.y + (currCam.y - prevCam.y) * easedBlend;
-    const baseZoom = prevCam.zoom + (currCam.zoom - prevCam.zoom) * easedBlend;
-
-    camera = {
-      x: baseX * 0.35 + leadWorld.x * 0.65,
-      y: baseY * 0.35 + leadWorld.y * 0.65,
-      zoom: baseZoom,
+    const computeBlendedCam = (idx: number, frac: number) => {
+      const e = entries[idx];
+      const base = getTripFocusCamera(e.trip, width, height, settings.aspectRatio, settings.zoomBoost);
+      const pt = sampleTripAtProgress(e.trip, frac);
+      const lw = latLngToWorld(pt.lat, pt.lng);
+      return {
+        x: base.x * 0.58 + lw.x * 0.42,
+        y: base.y * 0.58 + lw.y * 0.42,
+        zoom: base.zoom,
+      };
     };
+
+    const targetCam = computeBlendedCam(activeIdx, localFrac);
+    if (activeIdx > 0) {
+      // Blend directly from the PREVIOUS trip's EXACT final camera -> ZERO teleport jump!
+      const prevEndCam = computeBlendedCam(activeIdx - 1, 1);
+      const blendWindow = 0.36;
+      const blend = Math.min(1, localFrac / blendWindow);
+      const eased = easeInOutSine(blend);
+      camera = {
+        x: prevEndCam.x + (targetCam.x - prevEndCam.x) * eased,
+        y: prevEndCam.y + (targetCam.y - prevEndCam.y) * eased,
+        zoom: prevEndCam.zoom + (targetCam.zoom - prevEndCam.zoom) * eased,
+      };
+    } else {
+      const blend = Math.min(1, localFrac / 0.28);
+      const eased = easeInOutSine(blend);
+      camera = {
+        x: overviewCamera.x + (targetCam.x - overviewCamera.x) * eased,
+        y: overviewCamera.y + (targetCam.y - overviewCamera.y) * eased,
+        zoom: overviewCamera.zoom + (targetCam.zoom - overviewCamera.zoom) * eased,
+      };
+    }
   }
 
   return {

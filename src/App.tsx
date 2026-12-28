@@ -292,6 +292,17 @@ export function App() {
     [activeTrips, previewDims.width, previewDims.height, settings]
   );
 
+  const [isUpdatingPreview, setIsUpdatingPreview] = useState(false);
+  const updatingTimerRef = useRef<number | null>(null);
+  const isFirstRenderRef = useRef(true);
+
+  // Refs keep the preview animation loop running smoothly without restarting on every slider drag!
+  const planRef = useRef(plan);
+  const settingsRef = useRef(settings);
+  const previewDimsRef = useRef(previewDims);
+  const isDemoRef = useRef(isDemo);
+  const activeCountRef = useRef(activeTrips.length);
+
   // Keep refs synced for animation loop
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -300,6 +311,41 @@ export function App() {
   useEffect(() => {
     progressRef.current = progress;
   }, [progress]);
+
+  useEffect(() => {
+    planRef.current = plan;
+    settingsRef.current = settings;
+    previewDimsRef.current = previewDims;
+    isDemoRef.current = isDemo;
+    activeCountRef.current = activeTrips.length;
+  }, [plan, settings, previewDims, isDemo, activeTrips.length]);
+
+  // Show a crisp "Updating preview…" spinner briefly whenever major settings change
+  useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      return;
+    }
+    setIsUpdatingPreview(true);
+    if (updatingTimerRef.current) window.clearTimeout(updatingTimerRef.current);
+    updatingTimerRef.current = window.setTimeout(() => {
+      setIsUpdatingPreview(false);
+    }, 420);
+    return () => {
+      if (updatingTimerRef.current) window.clearTimeout(updatingTimerRef.current);
+    };
+  }, [
+    settings.aspectRatio,
+    settings.mapStyle,
+    settings.durationSec,
+    settings.zoomBoost,
+    settings.minDistanceKm,
+    settings.selectedYears,
+    settings.cameraMode,
+    settings.colorMode,
+    settings.homeMask,
+    settings.showLandmarks,
+  ]);
 
   // Politely enrich sparse 2-point Google Timeline land segments onto real OSRM road paths
   useEffect(() => {
@@ -370,7 +416,7 @@ export function App() {
   // Latest frame state ref for click-to-pick Home Mask coordinate
   const lastCamRef = useRef(plan.overviewCamera);
 
-  // Main preview animation loop (COMPLETELY PAUSED during export so GPU/CPU go 100% to encoding!)
+  // Main preview animation loop (reads from refs so dragging sliders NEVER freezes or restarts playback!)
   useEffect(() => {
     if (isExporting) return;
     let rafId = 0;
@@ -378,12 +424,15 @@ export function App() {
     let lastUiSync = 0;
 
     const frame = (ts: number) => {
-      const dt = Math.min(0.1, (ts - lastTs) / 1000);
+      const dt = Math.min(0.05, (ts - lastTs) / 1000);
       lastTs = ts;
       elapsedRef.current += dt;
 
-      if (isPlayingRef.current && activeTrips.length > 0) {
-        const next = progressRef.current + dt / Math.max(5, settings.durationSec);
+      const curSettings = settingsRef.current;
+      const curDims = previewDimsRef.current;
+
+      if (isPlayingRef.current && activeCountRef.current > 0) {
+        const next = progressRef.current + dt / Math.max(5, curSettings.durationSec);
         progressRef.current = next >= 1 ? 0 : next;
         if (ts - lastUiSync > 90) {
           lastUiSync = ts;
@@ -393,24 +442,24 @@ export function App() {
 
       const canvas = canvasRef.current;
       if (canvas) {
-        if (canvas.width !== previewDims.width || canvas.height !== previewDims.height) {
-          canvas.width = previewDims.width;
-          canvas.height = previewDims.height;
+        if (canvas.width !== curDims.width || canvas.height !== curDims.height) {
+          canvas.width = curDims.width;
+          canvas.height = curDims.height;
         }
         const ctx = canvas.getContext('2d', { alpha: false });
         if (ctx) {
           const state = renderReelFrame({
             ctx,
-            width: previewDims.width,
-            height: previewDims.height,
+            width: curDims.width,
+            height: curDims.height,
             tileEngine,
             landmarkService,
             placeNameService,
-            plan,
-            settings,
+            plan: planRef.current,
+            settings: curSettings,
             progress: progressRef.current,
             elapsedSec: elapsedRef.current,
-            isDemo,
+            isDemo: isDemoRef.current,
             isExport: false,
           });
           lastCamRef.current = state.camera;
@@ -423,7 +472,7 @@ export function App() {
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [activeTrips.length, isDemo, isExporting, landmarkService, placeNameService, plan, previewDims.height, previewDims.width, settings, tileEngine]);
+  }, [isExporting, landmarkService, placeNameService, tileEngine]);
 
   const handleResetAll = useCallback(() => {
     workerRef.current?.terminate();
@@ -1019,6 +1068,11 @@ export function App() {
               {isPickingHome && (
                 <div className="pick-banner">
                   Click anywhere on the map to place your Home Privacy Mask
+                </div>
+              )}
+              {isUpdatingPreview && !isExporting && !isPickingHome && (
+                <div className="updating-pill" role="status" aria-live="polite">
+                  <span className="spinner-ring" /> Updating preview…
                 </div>
               )}
               <canvas
@@ -1751,7 +1805,7 @@ export function App() {
                       id="duration-slider"
                       type="range"
                       min={10}
-                      max={180}
+                      max={240}
                       step={2}
                       value={settings.durationSec}
                       className="range-input"
@@ -1762,34 +1816,42 @@ export function App() {
                     <div className="grid-3">
                       <button
                         type="button"
-                        className={`option-tile ${settings.durationSec >= 70 ? 'active' : ''}`}
+                        className={`option-tile ${settings.durationSec >= 90 ? 'active' : ''}`}
                         onClick={() =>
                           setSettings((p) => ({
                             ...p,
-                            durationSec: Math.min(180, Math.max(75, activeTrips.length * 6)),
+                            durationSec: Math.min(240, Math.max(90, activeTrips.length * 7)),
                           }))
                         }
                       >
                         Slow
+                        <span className="option-sub">~7s / trip</span>
                       </button>
                       <button
                         type="button"
-                        className={`option-tile ${settings.durationSec >= 36 && settings.durationSec < 70 ? 'active' : ''}`}
+                        className={`option-tile ${settings.durationSec >= 40 && settings.durationSec < 90 ? 'active' : ''}`}
                         onClick={() =>
                           setSettings((p) => ({
                             ...p,
-                            durationSec: Math.min(120, Math.max(45, activeTrips.length * 4)),
+                            durationSec: Math.min(180, Math.max(45, activeTrips.length * 4.5)),
                           }))
                         }
                       >
                         Normal
+                        <span className="option-sub">~4.5s / trip</span>
                       </button>
                       <button
                         type="button"
-                        className={`option-tile ${settings.durationSec < 36 ? 'active' : ''}`}
-                        onClick={() => setSettings((p) => ({ ...p, durationSec: 28 }))}
+                        className={`option-tile ${settings.durationSec < 40 ? 'active' : ''}`}
+                        onClick={() =>
+                          setSettings((p) => ({
+                            ...p,
+                            durationSec: Math.max(20, Math.min(38, Math.round(activeTrips.length * 2.5))),
+                          }))
+                        }
                       >
                         Fast
+                        <span className="option-sub">~2.5s / trip</span>
                       </button>
                     </div>
                   </div>
